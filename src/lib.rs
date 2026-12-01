@@ -559,7 +559,55 @@ fn write_reply(writer: &mut impl Write, reply: &Reply) -> io::Result<()> {
 
 // EOF between frames is a normal lifecycle event. Truncated/oversized frames
 // receive one explicit error and end the stream; no untrusted length allocation.
+/// Support trace for `safeagent.log`: each command's name, duration and error code only. Never
+/// request/reply content, findings, IDs, keys or paths. Lets support tell a slow first `hello`
+/// (key/self-hash) from a crash or a refusal when the browser reports only "timeout".
+#[derive(Default)]
+pub struct Trace {
+    started: Option<Instant>,
+    steps: Vec<String>,
+}
+
+impl Trace {
+    const MAX_STEPS: usize = 12;
+
+    fn record(&mut self, command: &str, elapsed: std::time::Duration, error: Option<&str>) {
+        if self.steps.len() >= Self::MAX_STEPS {
+            return;
+        }
+        let command = match command {
+            "hello" | "authorize" | "check" | "preflight" => command,
+            _ => "other",
+        };
+        let ms = elapsed.as_millis();
+        self.steps.push(match error {
+            Some(code) => format!("{command}:{ms}ms:{code}"),
+            None => format!("{command}:{ms}ms"),
+        });
+    }
+
+    /// e.g. `total=842ms steps=hello:810ms,preflight:30ms:UNTRUSTED_PARENT`
+    pub fn summary(&self) -> String {
+        let total = self.started.map_or(0, |start| start.elapsed().as_millis());
+        let steps = if self.steps.is_empty() {
+            "none".to_owned()
+        } else {
+            self.steps.join(",")
+        };
+        format!("total={total}ms steps={steps}")
+    }
+}
+
 pub fn messaging(reader: &mut impl Read, writer: &mut impl Write) -> io::Result<()> {
+    messaging_traced(reader, writer, &mut Trace::default())
+}
+
+pub fn messaging_traced(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    trace: &mut Trace,
+) -> io::Result<()> {
+    trace.started.get_or_insert_with(Instant::now);
     let mut connection = Connection::default();
     loop {
         let mut header = [0u8; 4];
@@ -613,7 +661,18 @@ pub fn messaging(reader: &mut impl Read, writer: &mut impl Write) -> io::Result<
             )?;
             return Err(error);
         }
-        write_reply(writer, &connection.handle_request(&payload))?;
+        let command = serde_json::from_slice::<Value>(&payload)
+            .ok()
+            .and_then(|value| value.get("command")?.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let step = Instant::now();
+        let reply = connection.handle_request(&payload);
+        trace.record(
+            &command,
+            step.elapsed(),
+            reply.error.as_ref().map(|e| e.code),
+        );
+        write_reply(writer, &reply)?;
     }
 }
 

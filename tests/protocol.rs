@@ -635,3 +635,44 @@ fn renamed_rustdesk_and_getscreen_are_caught_by_identity_not_filename() {
     );
     assert_eq!(ids(vec![("Spotify.exe", &innocent)]), Vec::<String>::new());
 }
+
+#[test]
+fn support_trace_records_command_timing_and_error_without_content() {
+    use safeagent::{messaging_traced, Trace};
+    let challenge = "SECRET-CORRELATION-VALUE-12345";
+    let frame = |command: &str| {
+        let body = serde_json::json!({"protocolVersion":2,
+            "requestId":"12345678-1234-4234-8234-123456789abc",
+            "command":command,"challenge":challenge});
+        let bytes = serde_json::to_vec(&body).unwrap();
+        let mut framed = (bytes.len() as u32).to_ne_bytes().to_vec();
+        framed.extend(bytes);
+        framed
+    };
+    let mut input = frame("hello");
+    input.extend(frame("check"));
+    input.extend(frame("unknown-thing"));
+    let mut trace = Trace::default();
+    messaging_traced(
+        &mut std::io::Cursor::new(input),
+        &mut Vec::new(),
+        &mut trace,
+    )
+    .unwrap();
+    let summary = trace.summary();
+    assert!(summary.starts_with("total="), "{summary}");
+    assert!(summary.contains("hello:"), "{summary}");
+    assert!(
+        summary.contains("check:") && summary.contains(":UNAUTHORIZED"),
+        "{summary}"
+    );
+    // Unknown commands are bucketed, never echoed; request content never reaches the log.
+    assert!(
+        summary.contains("other:") && !summary.contains("unknown-thing"),
+        "{summary}"
+    );
+    assert!(
+        !summary.contains(challenge) && !summary.contains("12345678-1234"),
+        "{summary}"
+    );
+}
