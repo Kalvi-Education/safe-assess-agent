@@ -50,6 +50,29 @@ def agent_version(root, source):
     return version
 
 
+# Exact catalog contract enforced by the Assessment API (nucleus-apps
+# apps/assessment/src/modules/v2/safeagent/distribution.policy.js, Joi catalogSchema +
+# packageSchema). The server rejects ANY extra or missing key with HTTP 500, which broke every
+# Dev download on 28 Nov 2026 when binarySha256 was added here. Change these only together with
+# the server schema, after it is deployed. The inner binary hash lives in provenance.json only.
+CATALOG_KEYS = frozenset({
+    "schemaVersion", "channel", "agentVersion", "sourceCommit", "workflowCommit", "runId",
+    "runAttempt", "wireProtocolVersion", "preflightGrantVersion", "supportsPreflight",
+    "developmentOnly", "signatureStatus", "notarized", "extensionId", "publicKeyIds",
+    "publicKeyRingSha256", "packages",
+})
+PACKAGE_KEYS = frozenset({
+    "target", "platform", "arch", "filename", "objectPath", "sha256", "size",
+    "provenanceObjectPath", "provenanceSha256", "checksumsObjectPath", "checksumsSha256",
+})
+
+
+def check_server_contract(catalog):
+    require(set(catalog) == CATALOG_KEYS, "Catalog keys differ from the Assessment API contract")
+    for package in catalog["packages"]:
+        require(set(package) == PACKAGE_KEYS, "Catalog package keys differ from the Assessment API contract")
+
+
 def validate(root, source, workflow, run_id, attempt, key_ring):
     for value in (source, workflow):
         require(re.fullmatch(r"[0-9a-f]{40}", value), "Expected full lowercase commit SHA")
@@ -133,8 +156,6 @@ def validate(root, source, workflow, run_id, attempt, key_ring):
             "provenanceSha256": provenance_hash,
             "checksumsObjectPath": f"{target_prefix}/SHA256SUMS",
             "checksumsSha256": digest(files["SHA256SUMS"]),
-            # Inner executable hash: the server's approved-build allowlist for signed results.
-            "binarySha256": binary_hash,
         })
         for name in (filename, "provenance.json", "SHA256SUMS"):
             uploads.append((f"{target_prefix}/{name}", files[name]))
@@ -157,6 +178,7 @@ def validate(root, source, workflow, run_id, attempt, key_ring):
         "publicKeyRingSha256": digest(key_ring.encode()),
         "packages": packages,
     }
+    check_server_contract(catalog)
     uploads.append((f"{prefix}/catalog.json", (json.dumps(catalog, indent=2) + "\n").encode()))
     return uploads
 
