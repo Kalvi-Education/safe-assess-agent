@@ -578,6 +578,14 @@ fn catalog_index(name: &str, executable: Option<&Executable>) -> Option<usize> {
     })
 }
 
+/// Category and label for a process, using the same identity rules as findings.
+pub fn catalog_entry(
+    name: &str,
+    executable: Option<&Executable>,
+) -> Option<(&'static str, &'static str)> {
+    catalog_index(name, executable).map(|i| (APPLICATIONS[i].1, APPLICATIONS[i].2))
+}
+
 pub fn group_applications<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Finding> {
     group_processes(names.into_iter().map(|name| (name, None)))
 }
