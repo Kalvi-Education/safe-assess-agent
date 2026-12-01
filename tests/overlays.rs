@@ -99,3 +99,35 @@ fn windows_unreadable_affinity_is_incomplete_not_clean() {
     apply(Ok(observations), &mut caps.overlays, &mut findings);
     assert_eq!(caps.overlays.status, Status::Error);
 }
+
+#[test]
+fn mac_system_owners_are_scanned_but_never_flagged() {
+    let mut observations = Observations::default();
+    // The menu bar on every Mac.
+    observations.mac_owned_window(Some("Window Server"), Some(24), Some(1));
+    observations.mac_owned_window(Some("Dock"), Some(20), Some(1));
+    observations.mac_owned_window(Some("Control Center"), Some(25), Some(0));
+    observations.mac_owned_window(Some("Finder"), Some(0), Some(1));
+    let mut caps = capabilities();
+    let mut findings = Vec::new();
+    apply(Ok(observations), &mut caps.overlays, &mut findings);
+    assert_eq!(caps.overlays.status, Status::Available);
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn mac_non_system_or_unknown_owner_still_flagged() {
+    let mut observations = Observations::default();
+    observations.mac_owned_window(Some("Cluely"), Some(3), Some(0));
+    observations.mac_owned_window(None, Some(3), Some(1));
+    observations.mac_owned_window(Some("window server"), Some(24), Some(1));
+    let mut caps = capabilities();
+    let mut findings = Vec::new();
+    apply(Ok(observations), &mut caps.overlays, &mut findings);
+    let elevated = findings
+        .iter()
+        .find(|f| f.id == "overlay:elevated-window")
+        .unwrap();
+    assert_eq!(elevated.window_count, Some(3));
+    assert!(findings.iter().all(|f| !f.label.contains("Cluely")));
+}

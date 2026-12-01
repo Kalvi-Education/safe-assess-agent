@@ -16,7 +16,35 @@ pub struct Observations {
     pub incomplete: bool,
 }
 
+/// macOS system UI owners (menu bar is "Window Server" at layer 24). Owner names only; never
+/// titles, and never returned in findings.
+const MAC_SYSTEM_OWNERS: [&str; 9] = [
+    "Window Server",
+    "Dock",
+    "Control Center",
+    "Notification Center",
+    "SystemUIServer",
+    "Spotlight",
+    "loginwindow",
+    "TextInputMenuAgent",
+    "Wallpaper",
+];
+
 impl Observations {
+    /// Like `mac_window`, but system UI owners are scanned without counting as overlays.
+    pub fn mac_owned_window(
+        &mut self,
+        owner: Option<&str>,
+        layer: Option<i64>,
+        sharing: Option<i64>,
+    ) {
+        if owner.is_some_and(|owner| MAC_SYSTEM_OWNERS.contains(&owner)) {
+            self.scanned += 1;
+            return;
+        }
+        self.mac_window(layer, sharing);
+    }
+
     pub fn mac_window(&mut self, layer: Option<i64>, sharing: Option<i64>) {
         self.scanned += 1;
         match layer {
@@ -121,6 +149,7 @@ pub fn scan() -> Result<Observations, &'static str> {
         fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> Ref;
         static kCGWindowLayer: Ref;
         static kCGWindowSharingState: Ref;
+        static kCGWindowOwnerName: Ref;
     }
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
@@ -132,6 +161,28 @@ pub fn scan() -> Result<Observations, &'static str> {
         fn CFDictionaryGetTypeID() -> usize;
         fn CFNumberGetTypeID() -> usize;
         fn CFNumberGetValue(number: Ref, kind: isize, output: *mut c_void) -> bool;
+        fn CFStringGetTypeID() -> usize;
+        fn CFStringGetCString(string: Ref, buffer: *mut u8, size: isize, encoding: u32) -> bool;
+    }
+    unsafe fn owner(dictionary: Ref) -> Option<String> {
+        let value = unsafe { CFDictionaryGetValue(dictionary, kCGWindowOwnerName) };
+        if value.is_null() || unsafe { CFGetTypeID(value) != CFStringGetTypeID() } {
+            return None;
+        }
+        let mut buffer = [0u8; 128];
+        // kCFStringEncodingUTF8; longer names fail and are treated as non-system.
+        if !unsafe {
+            CFStringGetCString(
+                value,
+                buffer.as_mut_ptr(),
+                buffer.len() as isize,
+                0x0800_0100,
+            )
+        } {
+            return None;
+        }
+        let end = buffer.iter().position(|b| *b == 0)?;
+        String::from_utf8(buffer[..end].to_vec()).ok()
     }
     unsafe fn number(dictionary: Ref, key: Ref) -> Option<i64> {
         let value = unsafe { CFDictionaryGetValue(dictionary, key) };
@@ -139,15 +190,15 @@ pub fn scan() -> Result<Observations, &'static str> {
             return None;
         }
         let mut result = 0i64;
-        // kCFNumberSInt64Type = 4. Never read title/owner fields.
+        // kCFNumberSInt64Type = 4. Never read title fields.
         if unsafe { CFNumberGetValue(value, 4, (&mut result as *mut i64).cast()) } {
             Some(result)
         } else {
             None
         }
     }
-    // On-screen only; deliberately retain system/desktop windows rather than
-    // blanket owner exclusions. Metadata retrieval never requests screen capture.
+    // On-screen only. Owner names are read solely to skip system UI; titles are never read.
+    // Metadata retrieval never requests screen capture.
     let list = unsafe { CGWindowListCopyWindowInfo(1, 0) };
     if list.is_null() {
         return Err("CoreGraphics window enumeration failed; session or permission access may be unavailable.");
@@ -159,9 +210,12 @@ pub fn scan() -> Result<Observations, &'static str> {
             observations.incomplete = true;
             continue;
         }
-        observations.mac_window(unsafe { number(dictionary, kCGWindowLayer) }, unsafe {
-            number(dictionary, kCGWindowSharingState)
-        });
+        let owner = unsafe { owner(dictionary) };
+        observations.mac_owned_window(
+            owner.as_deref(),
+            unsafe { number(dictionary, kCGWindowLayer) },
+            unsafe { number(dictionary, kCGWindowSharingState) },
+        );
     }
     unsafe {
         CFRelease(list);

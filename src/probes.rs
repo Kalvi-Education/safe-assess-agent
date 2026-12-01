@@ -586,6 +586,44 @@ pub fn catalog_entry(
     catalog_index(name, executable).map(|i| (APPLICATIONS[i].1, APPLICATIONS[i].2))
 }
 
+/// macOS: whether an executable path may count as a catalog app. Only a top-level bundle's
+/// `X.app/Contents/MacOS/<exe>` counts; plug-ins, launch-agent helpers, frameworks, XPC
+/// services and per-user Application Support daemons are launchd-kept-alive pieces that
+/// relaunch after close, so matching them would make a close loop forever.
+pub fn main_app_executable(path: &str, home: Option<&str>) -> bool {
+    if let Some(home) = home.filter(|h| !h.is_empty()) {
+        let support = format!(
+            "{}/Library/Application Support/",
+            home.trim_end_matches('/')
+        );
+        if path.starts_with(&support) {
+            return false;
+        }
+    }
+    if path.contains(".appex/") || path.contains("/Helpers/") {
+        return false;
+    }
+    match path.find(".app/Contents/") {
+        Some(at) => {
+            let rest = &path[at + ".app/Contents/".len()..];
+            rest.strip_prefix("MacOS/")
+                .is_some_and(|exe| !exe.is_empty() && !exe.contains('/'))
+        }
+        None => true,
+    }
+}
+
+/// Platform rule for a live process path; unknown paths stay eligible (name-only matching).
+pub fn catalog_eligible(exe: Option<&std::path::Path>) -> bool {
+    if !cfg!(target_os = "macos") {
+        return true;
+    }
+    let Some(path) = exe.and_then(std::path::Path::to_str) else {
+        return true;
+    };
+    main_app_executable(path, std::env::var("HOME").ok().as_deref())
+}
+
 pub fn group_applications<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Finding> {
     group_processes(names.into_iter().map(|name| (name, None)))
 }
@@ -596,10 +634,18 @@ pub fn group_applications<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<F
 pub fn group_processes<'a>(
     processes: impl IntoIterator<Item = (&'a str, Option<&'a Executable>)>,
 ) -> Vec<Finding> {
+    group_eligible(processes.into_iter().map(|(n, e)| (n, e, true)))
+}
+
+/// As `group_processes`, but ineligible processes (background components) only feed the
+/// unsigned/user-writable counts, never catalog matches.
+pub fn group_eligible<'a>(
+    processes: impl IntoIterator<Item = (&'a str, Option<&'a Executable>, bool)>,
+) -> Vec<Finding> {
     let mut counts = [0usize; APPLICATIONS.len()];
     let (mut unsigned, mut user_writable) = (0usize, 0usize);
-    for (name, executable) in processes {
-        if let Some(index) = catalog_index(name, executable) {
+    for (name, executable, eligible) in processes {
+        if let Some(index) = eligible.then(|| catalog_index(name, executable)).flatten() {
             counts[index] += 1;
         }
         if let Some(executable) = executable.filter(|executable| !executable.is_self) {
@@ -688,7 +734,7 @@ pub fn scan() -> (Capabilities, Vec<Finding>) {
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::nothing(),
+            ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
         );
         // sysinfo has no enumeration error result. An empty snapshot or absence of
         // our own process is treated as a failed probe, never a clean machine.
@@ -707,13 +753,14 @@ pub fn scan() -> (Capabilities, Vec<Finding>) {
                 .iter()
                 .filter_map(|(pid, process)| {
                     let name = process.name().to_str()?;
-                    Some((name, identifier.identify(pid.as_u32())))
+                    let eligible = catalog_eligible(process.exe());
+                    Some((name, identifier.identify(pid.as_u32()), eligible))
                 })
                 .collect();
-            findings = group_processes(
+            findings = group_eligible(
                 identities
                     .iter()
-                    .map(|(name, executable)| (*name, executable.as_deref())),
+                    .map(|(name, executable, eligible)| (*name, executable.as_deref(), *eligible)),
             );
             // Unqueryable services stay unreported rather than failing the probe:
             // per-service ACLs vary and must not turn honest machines into PROBE_FAILED.

@@ -676,3 +676,40 @@ fn support_trace_records_command_timing_and_error_without_content() {
         "{summary}"
     );
 }
+
+#[test]
+fn only_top_level_mac_app_main_executables_count_for_catalog() {
+    let home = Some("/Users/zigyasu");
+    for path in [
+        "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+        "/Applications/WhatsApp.app/Contents/MacOS/WhatsApp",
+        "/Applications/Grammarly Desktop.app/Contents/MacOS/Grammarly Desktop",
+        "/Users/zigyasu/Applications/Comet.app/Contents/MacOS/Comet",
+        "/opt/homebrew/bin/node",
+    ] {
+        assert!(probes::main_app_executable(path, home), "{path}");
+    }
+    for path in [
+        "/Applications/WhatsApp.app/Contents/PlugIns/ServiceExtension.appex/Contents/MacOS/ServiceExtension",
+        "/Applications/Grammarly Desktop.app/Contents/Library/LaunchAgents/Grammarly Desktop Helper.app/Contents/MacOS/Grammarly Desktop Helper",
+        "/Users/zigyasu/Library/Application Support/com.grammarly.ProjectLlama/Grammarly Desktop Update Service",
+        "/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/A/Helpers/browser_crashpad_handler",
+        "/Applications/Perplexity.app/Contents/Frameworks/Perplexity Helper.app/Contents/MacOS/Perplexity Helper",
+        "/Applications/Slack.app/Contents/XPCServices/Updater.xpc/Contents/MacOS/Updater",
+        "/Applications/ChatGPT.app/Contents/Resources/helper",
+    ] {
+        assert!(!probes::main_app_executable(path, home), "{path}");
+    }
+}
+
+#[test]
+fn ineligible_background_processes_never_produce_catalog_findings() {
+    let findings = probes::group_eligible([
+        ("ServiceExtension", None, false),
+        ("Grammarly Desktop Helper", None, false),
+        ("Grammarly Desktop", None, false),
+        ("WhatsApp", None, true),
+    ]);
+    let ids: Vec<_> = findings.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(ids, ["application:whatsapp"]);
+}

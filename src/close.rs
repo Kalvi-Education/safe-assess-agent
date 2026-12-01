@@ -27,6 +27,8 @@ pub struct Candidate<'a> {
     pub name: &'a str,
     pub executable: Option<&'a Executable>,
     pub same_user: bool,
+    /// Main app executable, not a background helper (see `probes::catalog_eligible`).
+    pub eligible: bool,
     /// Own pid, ancestors, or an OS-location image.
     pub protected: bool,
 }
@@ -56,7 +58,7 @@ pub fn plan<'a>(
     let mut plan: BTreeMap<String, Vec<u32>> =
         labels.iter().map(|l| (l.clone(), Vec::new())).collect();
     for c in candidates {
-        if c.protected || !c.same_user || browser(c.name) {
+        if c.protected || !c.same_user || !c.eligible || browser(c.name) {
             continue;
         }
         if let Some(e) = c.executable {
@@ -143,18 +145,21 @@ pub fn run(labels: &[String]) -> CloseResult {
             let exe = (same_user && !protected)
                 .then(|| identifier.identify(pid.as_u32()))
                 .flatten();
-            Some((pid.as_u32(), name, exe, same_user, protected))
+            let eligible = crate::probes::catalog_eligible(p.exe());
+            Some((pid.as_u32(), name, exe, same_user, eligible, protected))
         })
         .collect();
     let plan = plan(
-        rows.iter()
-            .map(|(pid, name, exe, same_user, protected)| Candidate {
+        rows.iter().map(
+            |(pid, name, exe, same_user, eligible, protected)| Candidate {
                 pid: *pid,
                 name,
                 executable: exe.as_deref(),
                 same_user: *same_user,
+                eligible: *eligible,
                 protected: *protected,
-            }),
+            },
+        ),
         labels,
     );
     let targets: Vec<(Pid, u64)> = plan
@@ -276,8 +281,23 @@ mod tests {
             name,
             executable,
             same_user: true,
+            eligible: true,
             protected: false,
         }
+    }
+
+    #[test]
+    fn plan_skips_background_helpers() {
+        let mut helper = cand(1, "ServiceExtension", None);
+        helper.eligible = false;
+        let mut grammarly = cand(2, "Grammarly Desktop", None);
+        grammarly.eligible = false;
+        let plan = plan(
+            [helper, grammarly, cand(3, "WhatsApp", None)],
+            &labels(&["WhatsApp", "Grammarly"]),
+        );
+        assert_eq!(plan["WhatsApp"], vec![3]);
+        assert!(plan["Grammarly"].is_empty());
     }
 
     fn labels(items: &[&str]) -> Vec<String> {
