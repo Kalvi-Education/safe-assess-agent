@@ -105,6 +105,48 @@ class CatalogTests(unittest.TestCase):
                         "--catalog", str(output)], env=os.environ | self.env, check=True)
         self.assertEqual(output.read_bytes(), data)
 
+    def test_catalog_matches_server_contract_and_rejects_extra_fields(self):
+        # 28 Nov 2026 incident: an extra package field made the Assessment API reject the
+        # catalog (HTTP 500) and broke every Dev download. Any key drift must fail here first.
+        record = json.loads(self.validate()[-1][1])
+        catalog.check_server_contract(record)
+        self.assertEqual(set(record), catalog.CATALOG_KEYS)
+        for package in record["packages"]:
+            self.assertEqual(set(package), catalog.PACKAGE_KEYS)
+            self.assertNotIn("binarySha256", package)
+        drift = json.loads(json.dumps(record))
+        drift["packages"][0]["binarySha256"] = "0" * 64
+        with self.assertRaises(ValueError):
+            catalog.check_server_contract(drift)
+        drift = json.loads(json.dumps(record))
+        drift["extra"] = True
+        with self.assertRaises(ValueError):
+            catalog.check_server_contract(drift)
+
+    def test_catalog_passes_the_real_server_schema_when_available(self):
+        # Runs the Assessment API's own Joi validator when a nucleus-apps checkout is present
+        # (NUCLEUS_APPS_DIR); skipped otherwise. Release operators run it before switching Dev.
+        root = os.environ.get("NUCLEUS_APPS_DIR")
+        policy = Path(root or "") / "apps/assessment/src/modules/v2/safeagent/distribution.policy.js"
+        if not root or not policy.is_file():
+            self.skipTest("NUCLEUS_APPS_DIR not set; server schema check NOT_RUN")
+        record = json.loads(self.validate()[-1][1])
+        # The server pins the approved Dev key IDs and ring hash; the fixture uses a test ring, so
+        # substitute only those identity values. Every key name and structure is checked as built.
+        record["publicKeyIds"] = ["dev-monitoring-20261016", "dev-preflight-20261016"]
+        record["publicKeyRingSha256"] = "a6e741c2cb7b08d0bdc90e2ad33f8f23e2bdb17a9ef2889f501e749596eb7a96"
+        script = (
+            "process.env.ASSESSMENT_V2_SAFEAGENT_VERSION=process.argv[2];"
+            "process.env.ASSESSMENT_V2_SAFEAGENT_SOURCE_COMMIT=process.argv[3];"
+            "const p=require(process.argv[1]);"
+            "try{p.catalog(JSON.parse(require('fs').readFileSync(0,'utf8')));process.stdout.write('VALID')}"
+            "catch(e){process.stdout.write('INVALID '+e.message)}"
+        )
+        result = subprocess.run(["node", "-e", script, str(policy), record["agentVersion"], record["sourceCommit"]],
+                                input=json.dumps(record), capture_output=True, text=True,
+                                cwd=policy.parents[4], check=False)
+        self.assertEqual(result.stdout, "VALID", result.stdout + result.stderr)
+
     def test_invalid_bundle_stops_publish_cli_before_cloud_import(self):
         (self.root / "unexpected").mkdir()
         output = Path(self.temp.name) / "catalog.json"
