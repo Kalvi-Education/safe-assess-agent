@@ -32,10 +32,10 @@
   in ~900 ms; Device Check showed only real findings; close from the in-test pause screen worked.
 
 ## Residual risks
-- No NSRunningApplication: macOS apps receive SIGTERM, not a native quit (unsaved-work prompts skipped).
+- No NSRunningApplication: macOS apps receive SIGTERM, not a native quit, so apps do not show their own "save changes?" prompt and unsaved work in them may be lost. Integrators must ask for consent first (the Student app's confirm dialog says "Unsaved work in these apps may be lost"). Windows sends `WM_CLOSE` to top-level windows only; windowless processes are force-closed after the 5 s polite wait.
 - Windows close untested on real hardware/VM.
 - Builds are unsigned and un-notarized (Gatekeeper / Smart App Control).
 - Without Screen Recording permission, capture-exclusion is reported as unchecked.
 - In-test heartbeats carry categories only, not labels.
-- HIBu and the backend distribution policy still accept only 0.2.x (cross-repo dependency).
+- Cross-repo dependency: ship together with HIBu Kalvi-Education/hibu#34 (accepts 0.3.x, requires `closeSupport` before relaying close) and Kalvi-Education/nucleus-apps#9115 (backend accepts 0.3.x, issues `assessment-close` grants). Dev stays on 0.2.7 until all three merge and `verify-dev-catalog.sh` passes.
 - KEY-01 (TPM) unverified; signed results not yet verified server-side (`client_reported`).

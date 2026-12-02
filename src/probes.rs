@@ -590,6 +590,8 @@ pub fn catalog_entry(
 /// `X.app/Contents/MacOS/<exe>` counts; plug-ins, launch-agent helpers, frameworks, XPC
 /// services and per-user Application Support daemons are launchd-kept-alive pieces that
 /// relaunch after close, so matching them would make a close loop forever.
+/// Paths outside any `.app` bundle (e.g. `/opt/homebrew/bin/node`, a renamed CLI tool) stay
+/// eligible on purpose: they have no bundle to anchor to and must still match by name.
 pub fn main_app_executable(path: &str, home: Option<&str>) -> bool {
     if let Some(home) = home.filter(|h| !h.is_empty()) {
         let support = format!(
