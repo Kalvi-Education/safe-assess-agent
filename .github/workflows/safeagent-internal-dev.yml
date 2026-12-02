@@ -238,7 +238,7 @@ jobs:
             count=$((count + 1))
           done
           test "$count" -eq 3
-          ! ls "$evidence" | grep -Eiq '\.(msi|pkg|exe|deb)$'
+          if ls "$evidence" | grep -Eiq '\.(msi|pkg|exe|deb)$'; then exit 1; fi
       - name: Compose release notes
         shell: bash
         run: |
