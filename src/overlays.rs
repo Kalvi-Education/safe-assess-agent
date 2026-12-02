@@ -2,6 +2,8 @@ use crate::probes::{Capability, Finding, Status};
 
 pub const LIMITATION: &str = "Visible window metadata only, not proof of assistance or capture exclusion. System UI and legitimate utilities can match; hidden windows, other desktops and inaccessible metadata may be missed. No titles, owners, PIDs or images are returned. macOS sharing state does not establish modern capture behavior. Windows capture affinity and non-activating style are read from window metadata only; hooks and hidden or other-desktop windows are not inspected.";
 
+pub const LIMITATION_NO_CAPTURE_PERMISSION: &str = "Visible window metadata only, not proof of assistance. Capture exclusion could not be checked without Screen Recording permission, because macOS then reports other apps' windows as not shareable. System UI and legitimate utilities can match; hidden windows, other desktops and inaccessible metadata may be missed. No titles, owners, PIDs or images are returned.";
+
 const WS_EX_TOPMOST: u32 = 0x8;
 const WS_EX_TRANSPARENT: u32 = 0x20;
 const WS_EX_LAYERED: u32 = 0x80000;
@@ -14,6 +16,9 @@ pub struct Observations {
     pub restricted: usize,
     pub no_activate: usize,
     pub incomplete: bool,
+    /// macOS sharing state is not counted: without Screen Recording permission it reads 0
+    /// for every other app's window.
+    pub sharing_unchecked: bool,
 }
 
 /// macOS system UI owners (menu bar is "Window Server" at layer 24). Owner names only; never
@@ -31,6 +36,13 @@ const MAC_SYSTEM_OWNERS: [&str; 9] = [
 ];
 
 impl Observations {
+    pub fn new(capture_permission: bool) -> Self {
+        Self {
+            sharing_unchecked: !capture_permission,
+            ..Self::default()
+        }
+    }
+
     /// Like `mac_window`, but system UI owners are scanned without counting as overlays.
     pub fn mac_owned_window(
         &mut self,
@@ -51,6 +63,9 @@ impl Observations {
             Some(layer) if layer > 0 => self.elevated += 1,
             Some(_) => {}
             None => self.incomplete = true,
+        }
+        if self.sharing_unchecked {
+            return;
         }
         match sharing {
             Some(0) => self.restricted += 1,
@@ -107,6 +122,8 @@ pub fn apply(
     };
     capability.limitation = if capability.status == Status::Error {
         "Window metadata was incomplete or no visible windows were enumerated; overlay state is unknown. Permissions, window lifecycle and desktop/session access can limit coverage. Partial observations are not proof of assistance or capture exclusion."
+    } else if observations.sharing_unchecked {
+        LIMITATION_NO_CAPTURE_PERMISSION
     } else {
         LIMITATION
     };
@@ -150,6 +167,7 @@ pub fn scan() -> Result<Observations, &'static str> {
         static kCGWindowLayer: Ref;
         static kCGWindowSharingState: Ref;
         static kCGWindowOwnerName: Ref;
+        fn CGPreflightScreenCaptureAccess() -> bool;
     }
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
@@ -203,7 +221,8 @@ pub fn scan() -> Result<Observations, &'static str> {
     if list.is_null() {
         return Err("CoreGraphics window enumeration failed; session or permission access may be unavailable.");
     }
-    let mut observations = Observations::default();
+    // Preflight only; never CGRequestScreenCaptureAccess, which would prompt.
+    let mut observations = Observations::new(unsafe { CGPreflightScreenCaptureAccess() });
     for index in 0..unsafe { CFArrayGetCount(list) } {
         let dictionary = unsafe { CFArrayGetValueAtIndex(list, index) };
         if dictionary.is_null() || unsafe { CFGetTypeID(dictionary) != CFDictionaryGetTypeID() } {

@@ -146,3 +146,58 @@ fn live_mac_snapshot_with_only_menu_bar_elevated_is_clean() {
     assert_eq!(caps.overlays.status, Status::Available);
     assert!(findings.is_empty(), "{findings:?}");
 }
+
+fn live_mac_snapshot_without_permission(observations: &mut Observations) {
+    // Same Mac queried without Screen Recording permission: sharing reads 0 for other apps.
+    for _ in 0..4 {
+        observations.mac_owned_window(Some("Google Chrome"), Some(0), Some(0));
+    }
+    observations.mac_owned_window(Some("WindowManager"), Some(-2147483624), Some(0));
+    observations.mac_owned_window(Some("Window Server"), Some(-2147483626), Some(0));
+    observations.mac_owned_window(Some("Window Server"), Some(24), Some(1));
+}
+
+#[test]
+fn mac_without_capture_permission_never_reports_sharing_restricted() {
+    let mut observations = Observations::new(false);
+    live_mac_snapshot_without_permission(&mut observations);
+    observations.mac_owned_window(Some("Cluely"), Some(0), None);
+    let mut caps = capabilities();
+    let mut findings = Vec::new();
+    apply(Ok(observations), &mut caps.overlays, &mut findings);
+    assert_eq!(caps.overlays.status, Status::Available);
+    assert!(caps
+        .overlays
+        .limitation
+        .contains("Screen Recording permission"));
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn mac_without_capture_permission_still_flags_elevated_windows() {
+    let mut observations = Observations::new(false);
+    observations.mac_owned_window(Some("Cluely"), Some(3), Some(0));
+    let mut caps = capabilities();
+    let mut findings = Vec::new();
+    apply(Ok(observations), &mut caps.overlays, &mut findings);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].id, "overlay:elevated-window");
+}
+
+#[test]
+fn mac_with_capture_permission_flags_genuine_capture_excluded_window() {
+    let mut observations = Observations::new(true);
+    for _ in 0..4 {
+        observations.mac_owned_window(Some("Google Chrome"), Some(0), Some(1));
+    }
+    observations.mac_owned_window(Some("Window Server"), Some(24), Some(1));
+    observations.mac_owned_window(Some("Cluely"), Some(0), Some(0));
+    let mut caps = capabilities();
+    let mut findings = Vec::new();
+    apply(Ok(observations), &mut caps.overlays, &mut findings);
+    assert_eq!(caps.overlays.status, Status::Available);
+    assert_eq!(caps.overlays.limitation, safeagent::overlays::LIMITATION);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].id, "overlay:sharing-restricted");
+    assert_eq!(findings[0].window_count, Some(1));
+}
