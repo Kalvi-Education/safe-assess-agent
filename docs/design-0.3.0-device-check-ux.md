@@ -1,6 +1,6 @@
 # Design: Device Check UX release (SafeAgent 0.3.0 + HIBu + Assessment API)
 
-Status: **proposal for review**. One integrated release, tested end to end on Dev before any part
+Status: **historical design record** — implemented in SafeAgent 0.3.0 (#17), HIBu #33/#34, nucleus-apps #9115; see `docs/release-0.3.0.md` for what actually shipped. One integrated release, tested end to end on Dev before any part
 goes further. Owner: Ayush.
 
 ## Why
