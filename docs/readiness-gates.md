@@ -2,6 +2,8 @@
 
 A successful merge is not packaging acceptance. A packaged installer is not
 pilot approval. No workflow here installs software or enables backend rollout.
+For the end-to-end workflow, support matrix and distribution constraints see the
+[developer and distribution guide](developer-and-distribution-guide.md).
 
 [Pilot release validation](pilot-release-validation.md) remains the single
 acceptance checklist for the signed-results build: its automated section covers
