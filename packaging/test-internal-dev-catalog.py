@@ -27,6 +27,12 @@ RING = "test-only:" + "A" * 43
 
 
 class CatalogTests(unittest.TestCase):
+    def test_version_pattern_accepts_only_0_2_and_0_3_patch_versions(self):
+        for good in ("0.2.8", "0.3.0", "0.3.12"):
+            self.assertTrue(catalog.VERSION_PATTERN.fullmatch(good), good)
+        for bad in ("0.4.0", "1.3.0", "0.3", "0.3.0-rc1", "0.3.x", " 0.3.0"):
+            self.assertFalse(catalog.VERSION_PATTERN.fullmatch(bad), bad)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -36,13 +42,13 @@ class CatalogTests(unittest.TestCase):
             "SOURCE_SHA": SOURCE, "GITHUB_SHA": WORKFLOW, "GITHUB_RUN_ID": "123",
             "GITHUB_RUN_ATTEMPT": "1", "SAFEAGENT_AUTH_PUBLIC_KEYS": RING,
         }
-        metadata = json.dumps({"packages": [{"name": "safeagent", "version": "0.2.1"}]})
+        metadata = json.dumps({"packages": [{"name": "safeagent", "version": "0.3.0"}]})
         for target, suffix in provenance.TARGETS.items():
             folder = self.root / f"safeagent-UNSIGNED-DEV-{SOURCE}-{target}"
             folder.mkdir()
             dist = folder / "dist"
             dist.mkdir()
-            (dist / f"safeagent-0.2.1-{suffix}").write_bytes(target.encode())
+            (dist / f"safeagent-0.3.0-{suffix}").write_bytes(target.encode())
             exe = "safeagent.exe" if target.endswith("windows-msvc") else "safeagent"
             binary = folder / "target" / target / "release" / exe
             binary.parent.mkdir(parents=True)
@@ -85,7 +91,7 @@ class CatalogTests(unittest.TestCase):
         uploads = self.validate()
         self.assertEqual(len(uploads), 10)
         name, data = uploads[-1]
-        self.assertEqual(name, f"internal-dev/0.2.1/{SOURCE}/catalog.json")
+        self.assertEqual(name, f"internal-dev/0.3.0/{SOURCE}/catalog.json")
         record = json.loads(data)
         self.assertEqual(record["extensionId"], catalog.DEV_ID)
         self.assertEqual(record["wireProtocolVersion"], 2)
@@ -196,7 +202,7 @@ class CatalogTests(unittest.TestCase):
         original = {p.name: p.read_bytes() for p in self.folder.iterdir()}
         changes = {
             "sourceCommit": "c" * 40, "workflowCommit": "c" * 40,
-            "runId": "124", "runAttempt": "2", "agentVersion": "0.3.0",
+            "runId": "124", "runAttempt": "2", "agentVersion": "0.3.1",
             "target": "unsupported", "extensionIds": ["a" * 32],
             "publicKeyIds": ["unapproved"], "publicKeyRingSha256": "c" * 64,
             "signatureStatus": "signed", "developmentOnly": False, "notarized": True,

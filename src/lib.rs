@@ -1,5 +1,6 @@
 pub mod attestation;
 pub mod auth;
+pub mod close;
 #[cfg(target_os = "macos")]
 mod device_key_macos;
 #[cfg(target_os = "windows")]
@@ -58,11 +59,15 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preflight_support: Option<PreflightSupport>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub close_support: Option<PreflightSupport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preflight_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assessment_slug: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub close_result: Option<close::CloseResult>,
     pub ok: bool,
     pub agent_version: &'static str,
     pub auth_state: Option<String>,
@@ -98,9 +103,11 @@ fn base_reply() -> Reply {
         auth_challenge: None,
         session_id: None,
         preflight_support: None,
+        close_support: None,
         purpose: None,
         preflight_id: None,
         assessment_slug: None,
+        close_result: None,
         ok: true,
         agent_version: VERSION,
         auth_state: Some("unauthorized".to_owned()),
@@ -319,8 +326,10 @@ impl Connection {
         }
         if !valid_request_id(&request.request_id)
             || !valid_challenge(&request.challenge)
-            || (!matches!(request.command.as_str(), "authorize" | "preflight")
-                && request.authorization.is_some())
+            || (!matches!(
+                request.command.as_str(),
+                "authorize" | "preflight" | "close"
+            ) && request.authorization.is_some())
         {
             return fail(
                 reply,
@@ -335,6 +344,10 @@ impl Connection {
         match request.command.as_str() {
             "hello" => {
                 reply.preflight_support = Some(PreflightSupport {
+                    contract_version: 1,
+                    grant_version: 3,
+                });
+                reply.close_support = Some(PreflightSupport {
                     contract_version: 1,
                     grant_version: 3,
                 });
@@ -404,6 +417,37 @@ impl Connection {
                 reply.authorized_capabilities = Some(grant.payload.capabilities);
                 reply.expires_at = Some(grant.payload.expires_at);
             }
+            "close" => {
+                let Some(auth) = request.authorization else {
+                    return fail(
+                        reply,
+                        "INVALID_REQUEST",
+                        "Detached authorization is required.",
+                    );
+                };
+                if !self.attest.parent_trusted() {
+                    reply.attestation = self.attest.meta.clone();
+                    return fail(
+                        reply,
+                        "UNTRUSTED_PARENT",
+                        "SafeAgent must be launched by Google Chrome.",
+                    );
+                }
+                let (wall, now) = clock();
+                let grant = match ctx.close(&auth, wall, now) {
+                    Ok(grant) => grant,
+                    Err(code) => return fail(
+                        reply,
+                        code,
+                        "Close rejected; reconnect for a fresh challenge if expired or consumed.",
+                    ),
+                };
+                reply.purpose = Some(auth::CLOSE_PURPOSE);
+                reply.preflight_id = Some(grant.preflight_id);
+                reply.assessment_slug = Some(grant.assessment_slug);
+                reply.close_result = Some(close_apps(&grant.labels));
+                reply.observed_at = clock().0;
+            }
             "check" => {
                 let (wall, now) = clock();
                 if ctx.authorized(wall, now).is_none() {
@@ -439,7 +483,7 @@ impl Connection {
                 return fail(
                     reply,
                     "UNKNOWN_COMMAND",
-                    "Supported commands are hello, authorize, check, preflight.",
+                    "Supported commands are hello, authorize, check, preflight, close.",
                 )
             }
         }
@@ -458,7 +502,7 @@ impl Connection {
                 "Authorization expired during observation.",
             );
         }
-        let observed = matches!(request.command.as_str(), "preflight" | "check");
+        let observed = matches!(request.command.as_str(), "preflight" | "check" | "close");
         let (challenge, instance) = (ctx.challenge.clone(), ctx.instance_id.clone());
         if [
             &reply.capabilities.processes,
@@ -482,13 +526,29 @@ impl Connection {
     }
 }
 
+#[cfg(not(test))]
+fn close_apps(labels: &[String]) -> close::CloseResult {
+    close::run(labels)
+}
+
+/// Unit tests never signal real processes.
+#[cfg(test)]
+fn close_apps(labels: &[String]) -> close::CloseResult {
+    close::CloseResult {
+        not_found: labels.to_vec(),
+        ..Default::default()
+    }
+}
+
 impl Connection {
     /// Signs the observation in `reply`. A missing key leaves both fields null: an unsigned
     /// result the server must treat as untrusted, never as clean.
     fn sign(&mut self, reply: &mut Reply, challenge: &str, instance: &str) {
         let meta = self.attest.ensure().clone();
-        let purpose = if reply.preflight_id.is_some() {
-            "assessment-preflight"
+        let purpose = if let Some(purpose) = reply.purpose {
+            purpose
+        } else if reply.preflight_id.is_some() {
+            auth::PREFLIGHT_PURPOSE
         } else {
             "monitoring"
         };
@@ -504,6 +564,7 @@ impl Connection {
             observed_at: reply.observed_at,
             capabilities: &reply.capabilities,
             findings: &reply.findings,
+            close_result: reply.close_result.as_ref(),
             attestation: &meta,
         }) else {
             return;
@@ -576,7 +637,7 @@ impl Trace {
             return;
         }
         let command = match command {
-            "hello" | "authorize" | "check" | "preflight" => command,
+            "hello" | "authorize" | "check" | "preflight" | "close" => command,
             _ => "other",
         };
         let ms = elapsed.as_millis();

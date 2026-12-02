@@ -11,7 +11,7 @@ import re
 
 DEV_ID = "lfmldljfbheedcddndbnfckfkhjmkekp"
 # Taken from the built provenance so the catalog always names the version students install.
-VERSION_PATTERN = re.compile(r"0\.2\.[0-9]+")
+VERSION_PATTERN = re.compile(r"0\.[23]\.[0-9]+")
 TARGETS = {
     "x86_64-pc-windows-msvc": ("windows", "x64", "exe"),
     "aarch64-apple-darwin": ("macos", "arm64", "pkg"),

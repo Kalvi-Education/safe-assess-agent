@@ -54,6 +54,23 @@ pub struct PreflightPayload {
     pub expires_at: u64,
 }
 
+pub const CLOSE_PURPOSE: &str = "assessment-close";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClosePayload {
+    pub v: u32,
+    pub purpose: String,
+    pub audience: String,
+    pub preflight_id: String,
+    pub assessment_slug: String,
+    pub agent_instance_id: String,
+    pub challenge: String,
+    pub labels: Vec<String>,
+    pub issued_at: u64,
+    pub expires_at: u64,
+}
+
 #[derive(Debug)]
 pub struct PreflightGrant {
     pub payload: PreflightPayload,
@@ -261,6 +278,50 @@ impl AuthContext {
         Ok(PreflightGrant { payload, deadline })
     }
 
+    /// One-shot like preflight; never stored, never authorizes monitoring or preflight.
+    pub fn close(
+        &mut self,
+        auth: &Authorization,
+        wall: u64,
+        now: Instant,
+    ) -> Result<ClosePayload, &'static str> {
+        if self.consumed {
+            return Err("CHALLENGE_REUSED");
+        }
+        if now >= self.challenge_deadline {
+            return Err("CHALLENGE_EXPIRED");
+        }
+        let bytes = self.verify(auth)?;
+        let payload: ClosePayload =
+            serde_json::from_slice(&bytes).map_err(|_| "INVALID_AUTHORIZATION")?;
+        if payload.v != 3
+            || payload.purpose != CLOSE_PURPOSE
+            || payload.audience != AUDIENCE
+            || !crate::valid_request_id(&payload.preflight_id)
+            || payload.assessment_slug.trim().is_empty()
+            || payload.assessment_slug.len() > 200
+            || !(1..=32).contains(&payload.labels.len())
+            || payload
+                .labels
+                .iter()
+                .any(|l| !(1..=64).contains(&l.chars().count()))
+        {
+            return Err("INVALID_AUTHORIZATION");
+        }
+        if payload.agent_instance_id != self.instance_id || payload.challenge != self.challenge {
+            return Err("CHALLENGE_MISMATCH");
+        }
+        if payload.issued_at > wall.saturating_add(CLOCK_SKEW_MS)
+            || payload.expires_at <= wall
+            || payload.expires_at <= payload.issued_at
+            || payload.expires_at - payload.issued_at > 60_000
+        {
+            return Err("AUTH_EXPIRED");
+        }
+        self.consumed = true;
+        Ok(payload)
+    }
+
     pub fn authorized(&self, wall: u64, now: Instant) -> Option<&Payload> {
         self.grant
             .as_ref()
@@ -317,6 +378,128 @@ mod tests {
         json!({"protocolVersion":2,"requestId":"12345678-1234-4234-8234-123456789abc",
             "challenge":"correlation-only","command":"preflight",
             "authorization":sign(key, &serde_json::to_vec_pretty(payload).unwrap())})
+    }
+
+    fn close_fixture() -> (AuthContext, SigningKey, Value) {
+        let (ctx, key, mut payload) = preflight_fixture();
+        payload.as_object_mut().unwrap().remove("capabilities");
+        payload["purpose"] = json!(CLOSE_PURPOSE);
+        payload["labels"] = json!(["ChatGPT", "Discord"]);
+        (ctx, key, payload)
+    }
+
+    #[test]
+    fn close_grant_purpose_isolation_both_ways() {
+        let (mut ctx, key, payload) = close_fixture();
+        let close = sign(&key, &serde_json::to_vec(&payload).unwrap());
+        let now = Instant::now();
+        assert_eq!(
+            ctx.preflight(&close, 1000, now).unwrap_err(),
+            "INVALID_AUTHORIZATION"
+        );
+        assert_eq!(
+            ctx.authorize(&close, 1000, now),
+            Err("INVALID_AUTHORIZATION")
+        );
+        let (_, _, mut preflight) = preflight_fixture();
+        preflight["agentInstanceId"] = json!(ctx.instance_id);
+        preflight["challenge"] = json!(ctx.challenge);
+        let preflight_auth = sign(&key, &serde_json::to_vec(&preflight).unwrap());
+        assert_eq!(
+            ctx.close(&preflight_auth, 1000, now).unwrap_err(),
+            "INVALID_AUTHORIZATION"
+        );
+        // Same fields as a close grant but preflight purpose.
+        let mut relabelled = payload.clone();
+        relabelled["purpose"] = json!(PREFLIGHT_PURPOSE);
+        let relabelled = sign(&key, &serde_json::to_vec(&relabelled).unwrap());
+        assert_eq!(
+            ctx.close(&relabelled, 1000, now).unwrap_err(),
+            "INVALID_AUTHORIZATION"
+        );
+        assert!(!ctx.consumed);
+        ctx.close(&close, 1000, now).unwrap();
+        assert!(ctx.authorized(1000, now).is_none());
+    }
+
+    #[test]
+    fn close_rejects_bad_labels_binding_and_time() {
+        for (field, value, code) in [
+            ("labels", json!([]), "INVALID_AUTHORIZATION"),
+            ("labels", json!([""]), "INVALID_AUTHORIZATION"),
+            ("labels", json!(["x".repeat(65)]), "INVALID_AUTHORIZATION"),
+            ("labels", json!(vec!["a"; 33]), "INVALID_AUTHORIZATION"),
+            ("capabilities", json!(CAPABILITIES), "INVALID_AUTHORIZATION"),
+            ("v", json!(2), "INVALID_AUTHORIZATION"),
+            ("audience", json!("other"), "INVALID_AUTHORIZATION"),
+            ("assessmentSlug", json!(" "), "INVALID_AUTHORIZATION"),
+            ("agentInstanceId", json!("other"), "CHALLENGE_MISMATCH"),
+            ("challenge", json!("other"), "CHALLENGE_MISMATCH"),
+            ("issuedAt", json!(31001), "AUTH_EXPIRED"),
+            ("expiresAt", json!(61001), "AUTH_EXPIRED"),
+        ] {
+            let (mut ctx, key, mut payload) = close_fixture();
+            payload[field] = value;
+            let auth = sign(&key, &serde_json::to_vec(&payload).unwrap());
+            assert_eq!(
+                ctx.close(&auth, 1000, Instant::now()).unwrap_err(),
+                code,
+                "{field}"
+            );
+            assert!(!ctx.consumed);
+        }
+        let (ctx, key, payload) = close_fixture();
+        let auth = sign(&key, &serde_json::to_vec(&payload).unwrap());
+        let (mut other, _, _) = close_fixture();
+        other.keys = ctx.keys.clone();
+        assert_eq!(
+            other.close(&auth, 1000, Instant::now()).unwrap_err(),
+            "CHALLENGE_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn close_is_one_shot_signed_and_free_of_pids() {
+        let (ctx, key, payload) = close_fixture();
+        let now = Instant::now();
+        let mut connection = crate::Connection {
+            auth: Ok(ctx),
+            attest: crate::tests_support::trusted(),
+        };
+        let mut request = preflight_request(&key, &payload);
+        request["command"] = json!("close");
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let reply =
+            connection.handle_with_clock(&bytes, || panic!("close scanned"), || (1000, now));
+        assert!(reply.ok, "{:?}", reply.error);
+        assert_eq!(reply.purpose, Some(CLOSE_PURPOSE));
+        assert_eq!(
+            reply.close_result.as_ref().unwrap().not_found,
+            ["ChatGPT", "Discord"]
+        );
+        let signed: Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(reply.signed_result.as_ref().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(signed["purpose"], CLOSE_PURPOSE);
+        assert_eq!(signed["domain"], "kalvium.safeagent.result.v1");
+        assert_eq!(
+            signed["closeResult"],
+            json!({"closed":[],"stillRunning":[],"notFound":["ChatGPT","Discord"]})
+        );
+        let text = serde_json::to_string(&reply).unwrap();
+        assert!(!text.contains("pid") && !text.contains("\"processId"));
+        for command in ["close", "preflight", "authorize"] {
+            request["command"] = json!(command);
+            let reply = connection.handle_with_clock(
+                &serde_json::to_vec(&request).unwrap(),
+                || panic!("reused"),
+                || (1000, now),
+            );
+            assert_eq!(reply.error.unwrap().code, "CHALLENGE_REUSED");
+        }
     }
 
     #[test]
