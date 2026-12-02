@@ -1,5 +1,5 @@
 //! Consented close of catalog apps named by an `assessment-close` grant.
-use crate::signing::{Executable, Signature};
+use crate::signing::Executable;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -63,7 +63,7 @@ pub fn plan<'a>(
         }
         if let Some(e) = c.executable {
             // Apple platform binaries are OS processes even when a catalog alias matches.
-            if e.is_self || e.signature == Signature::Signed("Apple".into()) {
+            if e.is_self || crate::probes::apple_platform(Some(e)) {
                 continue;
             }
         }
@@ -95,23 +95,6 @@ pub fn outcome(plan: &BTreeMap<String, Vec<u32>>, alive: impl Fn(u32) -> bool) -
     result
 }
 
-#[cfg(windows)]
-fn os_location(path: &std::path::Path) -> bool {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let path = path.to_string_lossy().to_ascii_lowercase();
-    path.starts_with(&format!(
-        "{}\\",
-        root.to_ascii_lowercase().trim_end_matches('\\')
-    ))
-}
-
-#[cfg(not(windows))]
-fn os_location(path: &std::path::Path) -> bool {
-    ["/System/", "/usr/", "/bin/", "/sbin/", "/Library/Apple/"]
-        .iter()
-        .any(|p| path.starts_with(p))
-}
-
 pub fn run(labels: &[String]) -> CloseResult {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
     let mut system = System::new();
@@ -141,7 +124,8 @@ pub fn run(labels: &[String]) -> CloseResult {
         .filter_map(|(pid, p)| {
             let name = p.name().to_str()?;
             let same_user = my_user.is_some() && p.user_id() == my_user.as_ref();
-            let protected = protected.contains(pid) || p.exe().is_some_and(os_location);
+            let protected =
+                protected.contains(pid) || p.exe().is_some_and(crate::probes::os_location);
             let exe = (same_user && !protected)
                 .then(|| identifier.identify(pid.as_u32()))
                 .flatten();
@@ -263,6 +247,7 @@ fn force(_: &sysinfo::System, pids: &[sysinfo::Pid]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signing::Signature;
 
     fn exe(signature: Signature, is_self: bool) -> Executable {
         Executable {

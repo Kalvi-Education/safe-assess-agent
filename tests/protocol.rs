@@ -713,3 +713,45 @@ fn ineligible_background_processes_never_produce_catalog_findings() {
     let ids: Vec<_> = findings.iter().map(|f| f.id.as_str()).collect();
     assert_eq!(ids, ["application:whatsapp"]);
 }
+
+#[cfg(not(windows))]
+#[test]
+fn os_owned_parsecd_never_matches_but_real_parsec_does() {
+    use safeagent::signing::{Executable, Signature};
+    use std::path::Path;
+    let apple =
+        Path::new("/System/Library/PrivateFrameworks/CoreParsec.framework/Versions/A/parsecd");
+    assert!(!probes::catalog_eligible(Some(apple)));
+    let real = Path::new("/Applications/Parsec.app/Contents/MacOS/parsecd");
+    assert!(probes::catalog_eligible(Some(real)));
+    let signed = |signer: &str| Executable {
+        signature: Signature::Signed(signer.into()),
+        company: None,
+        original_filename: None,
+        product_name: None,
+        user_writable: false,
+        is_self: false,
+    };
+    let (apple_exe, parsec_exe) = (signed("Apple"), signed("Parsec Cloud, Inc."));
+    let ids = |rows: Vec<(&'static str, Option<&Executable>, bool)>| {
+        probes::group_eligible(rows)
+            .into_iter()
+            .map(|f| f.id)
+            .collect::<Vec<_>>()
+    };
+    assert!(ids(vec![("parsecd", Some(&apple_exe), true)]).is_empty());
+    assert!(ids(vec![(
+        "parsecd",
+        None,
+        probes::catalog_eligible(Some(apple))
+    )])
+    .is_empty());
+    assert_eq!(
+        ids(vec![(
+            "parsecd",
+            Some(&parsec_exe),
+            probes::catalog_eligible(Some(real))
+        )]),
+        ["application:parsec"]
+    );
+}

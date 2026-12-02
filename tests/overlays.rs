@@ -131,3 +131,18 @@ fn mac_non_system_or_unknown_owner_still_flagged() {
     assert_eq!(elevated.window_count, Some(3));
     assert!(findings.iter().all(|f| !f.label.contains("Cluely")));
 }
+
+#[test]
+fn live_mac_snapshot_with_only_menu_bar_elevated_is_clean() {
+    let mut observations = Observations::default();
+    // Live M4 Pro listing: 13 normal windows plus the menu bar (Window Server, layer 24, sharing 1).
+    for _ in 0..13 {
+        observations.mac_owned_window(Some("Finder"), Some(0), Some(1));
+    }
+    observations.mac_owned_window(Some("Window Server"), Some(24), Some(1));
+    let mut caps = capabilities();
+    let mut findings = Vec::new();
+    apply(Ok(observations), &mut caps.overlays, &mut findings);
+    assert_eq!(caps.overlays.status, Status::Available);
+    assert!(findings.is_empty(), "{findings:?}");
+}

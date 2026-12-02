@@ -614,7 +614,12 @@ pub fn main_app_executable(path: &str, home: Option<&str>) -> bool {
 }
 
 /// Platform rule for a live process path; unknown paths stay eligible (name-only matching).
+/// OS-owned binaries (e.g. Apple's CoreParsec `parsecd`) never count, even when a catalog
+/// alias matches their name.
 pub fn catalog_eligible(exe: Option<&std::path::Path>) -> bool {
+    if exe.is_some_and(os_location) {
+        return false;
+    }
     if !cfg!(target_os = "macos") {
         return true;
     }
@@ -622,6 +627,28 @@ pub fn catalog_eligible(exe: Option<&std::path::Path>) -> bool {
         return true;
     };
     main_app_executable(path, std::env::var("HOME").ok().as_deref())
+}
+
+#[cfg(windows)]
+pub fn os_location(path: &std::path::Path) -> bool {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let path = path.to_string_lossy().to_ascii_lowercase();
+    path.starts_with(&format!(
+        "{}\\",
+        root.to_ascii_lowercase().trim_end_matches('\\')
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn os_location(path: &std::path::Path) -> bool {
+    ["/System/", "/usr/", "/bin/", "/sbin/", "/Library/Apple/"]
+        .iter()
+        .any(|p| path.starts_with(p))
+}
+
+/// Apple platform binary ("Apple" signer); never a third-party catalog app.
+pub fn apple_platform(executable: Option<&Executable>) -> bool {
+    executable.is_some_and(|e| e.signature == Signature::Signed("Apple".into()))
 }
 
 pub fn group_applications<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Finding> {
@@ -645,6 +672,7 @@ pub fn group_eligible<'a>(
     let mut counts = [0usize; APPLICATIONS.len()];
     let (mut unsigned, mut user_writable) = (0usize, 0usize);
     for (name, executable, eligible) in processes {
+        let eligible = eligible && !apple_platform(executable);
         if let Some(index) = eligible.then(|| catalog_index(name, executable)).flatten() {
             counts[index] += 1;
         }
