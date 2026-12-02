@@ -52,8 +52,8 @@ fn image_name(path: &str) -> String {
 
 /// Is this image genuine Google Chrome? Windows: signer `Google LLC` and `chrome.exe`.
 /// macOS: Team ID `EQHXZ8M8AV` (main app or a Chrome helper).
-/// Linux (experimental): executables carry no publisher signature, so this is always false and
-/// observations fail closed with `UNTRUSTED_PARENT`; Linux results are never trusted evidence.
+/// Linux (experimental): executables carry no publisher signature, so this is always false; Linux
+/// uses `linux_parent` instead.
 pub fn is_chrome(image: &str, executable: &Executable) -> bool {
     let Signature::Signed(signer) = &executable.signature else {
         return false;
@@ -293,7 +293,52 @@ pub use crate::device_key_windows::open_device_key;
 #[cfg(target_os = "macos")]
 pub use crate::device_key_macos::open_device_key;
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "linux")]
+pub use crate::device_key_linux::open_device_key;
+
+/// Google Chrome stable from Google's .deb/.rpm. Chromium, Beta/Dev/Canary, snap and flatpak are
+/// refused.
+pub const LINUX_CHROME: &str = "/opt/google/chrome/chrome";
+
+#[derive(Debug, Clone, Copy)]
+pub struct Owner {
+    pub uid: u32,
+    pub mode: u32,
+}
+
+/// Linux parent check (experimental). Weaker than the Windows/macOS signature checks: it only
+/// proves the parent runs the root-owned binary at Chrome's package path, so root can spoof it.
+/// Chrome launches hosts directly via fork/exec (native_process_launcher_posix.cc), so only the
+/// direct parent is accepted. `exe` is the `/proc/<ppid>/exe` link target; `owner` stats a path
+/// without following symlinks.
+pub fn linux_parent(
+    ppid: u32,
+    exe: Option<&str>,
+    owner: impl Fn(&std::path::Path) -> Option<Owner>,
+) -> Parent {
+    // Reparented to init (or a subreaper we cannot vet): the launcher is gone.
+    if ppid <= 1 {
+        return Parent::Untrusted;
+    }
+    let Some(exe) = exe else {
+        return Parent::Unknown;
+    };
+    if exe != LINUX_CHROME {
+        return Parent::Untrusted;
+    }
+    let mut path = Some(std::path::Path::new(LINUX_CHROME));
+    while let Some(current) = path {
+        match owner(current) {
+            Some(o) if o.uid == 0 && o.mode & 0o022 == 0 => {}
+            Some(_) => return Parent::Untrusted,
+            None => return Parent::Unknown,
+        }
+        path = current.parent();
+    }
+    Parent::Trusted
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn open_device_key() -> Box<dyn DeviceKey> {
     Box::new(NoKey)
 }
@@ -363,11 +408,87 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_parent_never_trusted() {
-        let packaged = signed("package");
+    fn linux_signature_chain_is_never_trusted() {
         assert_eq!(
-            classify_parent(&[("/opt/google/chrome/chrome".into(), packaged)]),
+            classify_parent(&[(LINUX_CHROME.into(), signed("package"))]),
             Parent::Untrusted
+        );
+    }
+
+    #[test]
+    fn linux_parent_requires_root_owned_chrome_path() {
+        let root = |_: &std::path::Path| {
+            Some(Owner {
+                uid: 0,
+                mode: 0o755,
+            })
+        };
+        assert_eq!(
+            linux_parent(4242, Some(LINUX_CHROME), root),
+            Parent::Trusted
+        );
+        for other in [
+            "/usr/lib/chromium/chromium",
+            "/snap/chromium/current/usr/lib/chromium-browser/chrome",
+            "/opt/google/chrome-beta/chrome",
+            "/opt/google/chrome-unstable/chrome",
+            "/home/u/opt/google/chrome/chrome",
+            "/opt/google/chrome/chrome (deleted)",
+            "/bin/bash",
+        ] {
+            assert_eq!(linux_parent(4242, Some(other), root), Parent::Untrusted);
+        }
+        assert_eq!(linux_parent(1, Some(LINUX_CHROME), root), Parent::Untrusted);
+        assert_eq!(linux_parent(0, Some(LINUX_CHROME), root), Parent::Untrusted);
+        assert_eq!(linux_parent(4242, None, root), Parent::Unknown);
+
+        let user_owned_binary = |p: &std::path::Path| {
+            Some(Owner {
+                uid: if p == std::path::Path::new(LINUX_CHROME) {
+                    1000
+                } else {
+                    0
+                },
+                mode: 0o755,
+            })
+        };
+        assert_eq!(
+            linux_parent(4242, Some(LINUX_CHROME), user_owned_binary),
+            Parent::Untrusted
+        );
+        for writable in [0o775, 0o757] {
+            let opt_writable = move |p: &std::path::Path| {
+                Some(Owner {
+                    uid: 0,
+                    mode: if p == std::path::Path::new("/opt") {
+                        writable
+                    } else {
+                        0o755
+                    },
+                })
+            };
+            assert_eq!(
+                linux_parent(4242, Some(LINUX_CHROME), opt_writable),
+                Parent::Untrusted
+            );
+        }
+        let user_owned_root = |p: &std::path::Path| {
+            Some(Owner {
+                uid: if p == std::path::Path::new("/") {
+                    1000
+                } else {
+                    0
+                },
+                mode: 0o755,
+            })
+        };
+        assert_eq!(
+            linux_parent(4242, Some(LINUX_CHROME), user_owned_root),
+            Parent::Untrusted
+        );
+        assert_eq!(
+            linux_parent(4242, Some(LINUX_CHROME), |_| None),
+            Parent::Unknown
         );
     }
 
