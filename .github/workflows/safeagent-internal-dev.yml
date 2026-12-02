@@ -164,3 +164,106 @@ jobs:
           --artifacts "$RUNNER_TEMP/safeagent-artifacts"
           --catalog "$RUNNER_TEMP/safeagent-catalog.json"
           --publish
+
+  prerelease:
+    needs: publish-dev
+    environment: safeagent-internal-dev-publishing
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: safeagent-dev-prerelease-${{ inputs.source_sha }}
+      cancel-in-progress: false
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Require protected main dispatch and immutable source input
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REF_PROTECTED" = true
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify reviewed source and resolve version
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/main
+          git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          version="$(python3 -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=safeagent-v$version" >> "$GITHUB_ENV"
+      # Tags are protected (ruleset "Protected SafeAgent release tags"); CI must never create them.
+      - name: Require admin-created tag at exactly the packaged SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! tag_sha="$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq .sha 2>/dev/null)"; then
+            echo "::error::Tag $RELEASE_TAG does not exist. An admin must create it at $SOURCE_SHA before dispatch."
+            exit 1
+          fi
+          if [ "$tag_sha" != "$SOURCE_SHA" ]; then
+            echo "::error::Tag $RELEASE_TAG points to $tag_sha, not $SOURCE_SHA. Package the tagged commit or have an admin fix the tag."
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: safeagent-UNSIGNED-DEV-${{ inputs.source_sha }}-*
+          path: ${{ runner.temp }}/safeagent-artifacts
+          merge-multiple: false
+      - name: Collect evidence only (no installers)
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/evidence"
+          mkdir -p "$evidence"
+          prefix="safeagent-UNSIGNED-DEV-$SOURCE_SHA-"
+          count=0
+          for dir in "$RUNNER_TEMP/safeagent-artifacts/$prefix"*/; do
+            target="$(basename "$dir")"; target="${target#"$prefix"}"
+            cp "$dir/SHA256SUMS" "$evidence/$target.SHA256SUMS"
+            cp "$dir/provenance.json" "$evidence/$target.provenance.json"
+            count=$((count + 1))
+          done
+          test "$count" -eq 3
+          ! ls "$evidence" | grep -Eiq '\.(msi|pkg|exe|deb)$'
+      - name: Compose release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            echo "**Installers are private (Dev GCS); not attached. Unsigned — not for production.**"
+            echo
+            echo "- Source SHA: \`$SOURCE_SHA\`"
+            echo "- Internal Dev run: $RUN_URL"
+            echo "- GCS prefix: \`gs://safeagent_org/internal-dev/$VERSION/$SOURCE_SHA/\`"
+            if [ -f "docs/release-$VERSION.md" ]; then
+              echo
+              cat "docs/release-$VERSION.md"
+            fi
+          } > "$notes"
+      - name: Create or update GitHub pre-release
+        shell: bash
+        run: |
+          set -euo pipefail
+          title="SafeAgent $VERSION (internal Dev, unsigned)"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --title "$title" --notes-file "$RUNNER_TEMP/notes.md" --prerelease --latest=false
+            gh release upload "$RELEASE_TAG" "$RUNNER_TEMP"/evidence/* --clobber
+          else
+            gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/evidence/* --verify-tag --prerelease --latest=false \
+              --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

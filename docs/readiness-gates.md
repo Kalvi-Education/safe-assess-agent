@@ -88,6 +88,19 @@ and unavailable results; stop the pilot on privacy/consent violations or systemi
 failure. Keep collection flags off until that external decision. There is no
 native auto-rollout or enforcement added here.
 
+## Versioning and tags
+
+- Tags are `safeagent-vX.Y.Z`, matching the Cargo version at the tagged commit.
+- Ruleset "Protected SafeAgent release tags" (id 25612960) blocks creation, update
+  and deletion of `refs/tags/safeagent-v*` for everyone except admins. CI never
+  creates tags.
+- An admin creates the tag at the exact SHA to be packaged, before dispatching the
+  internal Dev workflow. The `prerelease` job fails if the tag is missing or points
+  elsewhere.
+- After `publish-dev`, the workflow creates/updates a GitHub pre-release
+  `SafeAgent X.Y.Z (internal Dev, unsigned)` carrying evidence only (per-target
+  `SHA256SUMS` and `provenance.json`). Installers stay in private Dev GCS.
+
 ## Validation boundaries
 
 Workflow lint/static review is not an executed Actions run. Repository rulesets,
