@@ -38,6 +38,12 @@ fn replies_preserve_correlation_and_do_not_claim_hello_scanned() {
     assert_eq!(reply.challenge.as_deref(), Some("0123456789abcdef"));
     assert!(reply.observed_at > 0);
     assert!(reply.findings.is_empty());
+    let json = serde_json::to_value(&reply).unwrap();
+    assert_eq!(
+        json["closeSupport"],
+        serde_json::json!({"contractVersion":1,"grantVersion":3})
+    );
+    assert_eq!(json["preflightSupport"], json["closeSupport"]);
     assert_ne!(
         reply.capabilities.processes.status,
         probes::Status::Available
@@ -54,6 +60,10 @@ fn replies_preserve_correlation_and_do_not_claim_hello_scanned() {
     assert!(!check.ok);
     assert!(check.findings.is_empty());
     assert_eq!(check.error.as_ref().unwrap().code, "UNAUTHORIZED");
+    assert!(serde_json::to_value(&check)
+        .unwrap()
+        .get("closeSupport")
+        .is_none());
     assert_eq!(check.request_id, reply.request_id);
     assert_eq!(check.challenge, reply.challenge);
     assert!(check.observed_at >= reply.observed_at);

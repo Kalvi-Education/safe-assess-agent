@@ -71,12 +71,13 @@ Exactly `protocolVersion`, `requestId`, `command`, `challenge`, plus optional
 fields are echoed solely for request correlation: **neither is the authorization
 challenge**. Clients must match both and enforce response timeouts.
 
-Commands are only `hello`, `authorize`, `check`, `preflight`. No streaming/observe command.
+Commands are only `hello`, `authorize`, `check`, `preflight`, `close` (0.3.0+). No streaming/observe command.
 
 ### hello
 
-Metadata only; never probes. Includes `preflightSupport: {contractVersion: 1, grantVersion: 3}`
-(omitted on other replies). `authReadiness` is `ready` when the embedded key
+Metadata only; never probes. Includes `preflightSupport: {contractVersion: 1, grantVersion: 3}` and, from 0.3.0,
+`closeSupport: {contractVersion: 1, grantVersion: 3}` (both omitted on other replies;
+absence of `closeSupport` means the agent cannot close apps). `authReadiness` is `ready` when the embedded key
 ring is valid, or the stable code `AUTH_CONFIG_INVALID` when absent/malformed.
 Hello remains `ok: true` in either case: transport success is not authorization
 readiness. No key IDs, key material or parser details are returned. Other commands
@@ -169,7 +170,7 @@ altering the existing monitoring grant. Invalid grants do not consume a challeng
 Reconnect for a separately consented retry; hello does not reset consumption.
 
 Exact response is the existing `Reply` below plus these optional fields:
-- `preflightSupport` only on hello, as above.
+- `preflightSupport` and `closeSupport` only on hello, as above.
 - `purpose: "assessment-preflight"`, `preflightId`, `assessmentSlug` only after
   successful preflight grant verification (including subsequent probe failure or
   expiry). Unverified/rejected requests omit all three; never echo untrusted binding.
@@ -364,3 +365,25 @@ signing/entitlement and HIBU v2, controlled authorized OS probe tests on Windows
 real key provisioning/rotation, compatibility and consent UX, packaging/signing
 verification and post-deploy rejection/expiry metrics. Do not claim these are
 implemented or validated by native unit tests.
+
+### close (0.3.0)
+
+Same envelope as preflight, sent after `hello` on the same connection:
+`{protocolVersion:2, requestId, challenge, command:"close", authorization:{keyId,payload,signature}}`.
+The Ed25519 grant (same key ring) is exactly
+`{v:3, purpose:"assessment-close", audience:"kalvium.safeagent", preflightId, assessmentSlug,
+agentInstanceId, challenge, labels[1..32 × 1..64 chars], issuedAt, expiresAt}`; TTL ≤60 s with the
+preflight clock-skew allowance; unknown fields (including `capabilities`) are rejected; one-shot per
+connection, never stored. Preflight and close grants are rejected cross-purpose in both directions.
+The parent check runs before grant verification.
+
+Only labels named in the grant, in categories ai-assistant, remote-desktop, screen-recorder,
+communication or editor, are closed. Never closed: own pid and the whole parent chain, other users'
+processes, OS locations, Apple-signed processes, SafeAgent, Chrome/Chromium/Edge (incl. helpers).
+macOS/Linux: SIGTERM, wait ≤5 s, SIGKILL, wait ≤2.5 s. Windows: `WM_CLOSE` to top-level windows,
+then `TerminateProcess`. A process is still running only if pid and start time both match.
+
+The signed reply carries `purpose:"assessment-close"`, `preflightId`, `assessmentSlug` and
+`closeResult:{closed[],stillRunning[],notFound[]}` (labels only; no PIDs or paths); `closeResult` is
+covered by the `kalvium.safeagent.result.v1` signature. Uncloseable labels (unverified, overlay,
+display) and labels with no eligible process are returned in `notFound`.

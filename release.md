@@ -196,6 +196,15 @@ Packaging runs `safeagent --build-info` on the actual release binary and refuses
 manifest: a manifest signed with an externally held key (KMS/HSM, never in this repository) is a
 follow-up before production. Production publication stays disabled.
 
+## 0.3.0 release notes
+
+Details: [docs/release-0.3.0.md](docs/release-0.3.0.md). Adds the grant-authorized `close`
+command (advertised as `closeSupport` on hello), main-executable-only catalog matching on macOS,
+OS/Apple-signed exclusion from scans, system overlay-owner skip, and skips the capture-exclusion
+check without Screen Recording permission. Packaging accepts 0.2.x and 0.3.x. HIBu
+(`approvedAgentVersions`) and the backend distribution policy (`^0\.2\.\d{1,4}$`) must accept
+0.3.x before 0.3.0 is published to Dev.
+
 ## Incident 28 Nov 2026: Dev downloads broken by a catalog field
 
 **What happened:** 0.2.5–0.2.7 packaging added `binarySha256` to each catalog package. The

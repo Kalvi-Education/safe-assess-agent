@@ -59,6 +59,8 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preflight_support: Option<PreflightSupport>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub close_support: Option<PreflightSupport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preflight_id: Option<String>,
@@ -101,6 +103,7 @@ fn base_reply() -> Reply {
         auth_challenge: None,
         session_id: None,
         preflight_support: None,
+        close_support: None,
         purpose: None,
         preflight_id: None,
         assessment_slug: None,
@@ -341,6 +344,10 @@ impl Connection {
         match request.command.as_str() {
             "hello" => {
                 reply.preflight_support = Some(PreflightSupport {
+                    contract_version: 1,
+                    grant_version: 3,
+                });
+                reply.close_support = Some(PreflightSupport {
                     contract_version: 1,
                     grant_version: 3,
                 });
