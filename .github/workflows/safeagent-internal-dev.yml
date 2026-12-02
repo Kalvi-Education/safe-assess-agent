@@ -238,7 +238,10 @@ jobs:
             count=$((count + 1))
           done
           test "$count" -eq 3
-          if ls "$evidence" | grep -Eiq '\.(msi|pkg|exe|deb)$'; then exit 1; fi
+          shopt -s nullglob nocaseglob
+          installers=("$evidence"/*.msi "$evidence"/*.pkg "$evidence"/*.exe "$evidence"/*.deb)
+          shopt -u nullglob nocaseglob
+          if (( ${#installers[@]} )); then echo "Refusing: installers must not be attached"; exit 1; fi
       - name: Compose release notes
         shell: bash
         run: |
