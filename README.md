@@ -33,6 +33,7 @@ not become clean scans or automatic penalties.
 
 | Document | Canonical purpose |
 | --- | --- |
+| [Developer & distribution guide](docs/developer-and-distribution-guide.md) | Architecture, dev→Dev workflow, vendor references, support matrix, browser gates, pilot distribution |
 | [Protocol](protocol.md) | Implemented commands, signed grants, replies, probe limitations and trust boundary |
 | [Architecture, security & validation](docs/native-messaging-architecture-security.md) | Twenty-question technical review, browser evidence, Linux feasibility and unvalidated release gates |
 | [Design](design.md) | Component ownership and cross-PR integration requirements, not deployment certification |

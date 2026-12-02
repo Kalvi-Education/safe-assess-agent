@@ -140,6 +140,7 @@ fn embedded_key_authorizes_binary_and_runtime_override_is_ignored() {
         hello["preflightSupport"],
         json!({"contractVersion":1,"grantVersion":3})
     );
+    assert_eq!(hello["closeSupport"], hello["preflightSupport"]);
     let payload = serde_json::to_vec_pretty(&json!({"v":3,"purpose":"assessment-preflight",
         "audience":safeagent::auth::AUDIENCE,"preflightId":"12345678-1234-4234-8234-123456789abc",
         "assessmentSlug":"test-assessment","agentInstanceId":hello["agentInstanceId"],

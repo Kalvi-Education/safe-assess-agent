@@ -38,6 +38,12 @@ fn replies_preserve_correlation_and_do_not_claim_hello_scanned() {
     assert_eq!(reply.challenge.as_deref(), Some("0123456789abcdef"));
     assert!(reply.observed_at > 0);
     assert!(reply.findings.is_empty());
+    let json = serde_json::to_value(&reply).unwrap();
+    assert_eq!(
+        json["closeSupport"],
+        serde_json::json!({"contractVersion":1,"grantVersion":3})
+    );
+    assert_eq!(json["preflightSupport"], json["closeSupport"]);
     assert_ne!(
         reply.capabilities.processes.status,
         probes::Status::Available
@@ -54,6 +60,10 @@ fn replies_preserve_correlation_and_do_not_claim_hello_scanned() {
     assert!(!check.ok);
     assert!(check.findings.is_empty());
     assert_eq!(check.error.as_ref().unwrap().code, "UNAUTHORIZED");
+    assert!(serde_json::to_value(&check)
+        .unwrap()
+        .get("closeSupport")
+        .is_none());
     assert_eq!(check.request_id, reply.request_id);
     assert_eq!(check.challenge, reply.challenge);
     assert!(check.observed_at >= reply.observed_at);
@@ -674,5 +684,84 @@ fn support_trace_records_command_timing_and_error_without_content() {
     assert!(
         !summary.contains(challenge) && !summary.contains("12345678-1234"),
         "{summary}"
+    );
+}
+
+#[test]
+fn only_top_level_mac_app_main_executables_count_for_catalog() {
+    let home = Some("/Users/zigyasu");
+    for path in [
+        "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+        "/Applications/WhatsApp.app/Contents/MacOS/WhatsApp",
+        "/Applications/Grammarly Desktop.app/Contents/MacOS/Grammarly Desktop",
+        "/Users/zigyasu/Applications/Comet.app/Contents/MacOS/Comet",
+        "/opt/homebrew/bin/node",
+    ] {
+        assert!(probes::main_app_executable(path, home), "{path}");
+    }
+    for path in [
+        "/Applications/WhatsApp.app/Contents/PlugIns/ServiceExtension.appex/Contents/MacOS/ServiceExtension",
+        "/Applications/Grammarly Desktop.app/Contents/Library/LaunchAgents/Grammarly Desktop Helper.app/Contents/MacOS/Grammarly Desktop Helper",
+        "/Users/zigyasu/Library/Application Support/com.grammarly.ProjectLlama/Grammarly Desktop Update Service",
+        "/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/A/Helpers/browser_crashpad_handler",
+        "/Applications/Perplexity.app/Contents/Frameworks/Perplexity Helper.app/Contents/MacOS/Perplexity Helper",
+        "/Applications/Slack.app/Contents/XPCServices/Updater.xpc/Contents/MacOS/Updater",
+        "/Applications/ChatGPT.app/Contents/Resources/helper",
+    ] {
+        assert!(!probes::main_app_executable(path, home), "{path}");
+    }
+}
+
+#[test]
+fn ineligible_background_processes_never_produce_catalog_findings() {
+    let findings = probes::group_eligible([
+        ("ServiceExtension", None, false),
+        ("Grammarly Desktop Helper", None, false),
+        ("Grammarly Desktop", None, false),
+        ("WhatsApp", None, true),
+    ]);
+    let ids: Vec<_> = findings.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(ids, ["application:whatsapp"]);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn os_owned_parsecd_never_matches_but_real_parsec_does() {
+    use safeagent::signing::{Executable, Signature};
+    use std::path::Path;
+    let apple =
+        Path::new("/System/Library/PrivateFrameworks/CoreParsec.framework/Versions/A/parsecd");
+    assert!(!probes::catalog_eligible(Some(apple)));
+    let real = Path::new("/Applications/Parsec.app/Contents/MacOS/parsecd");
+    assert!(probes::catalog_eligible(Some(real)));
+    let signed = |signer: &str| Executable {
+        signature: Signature::Signed(signer.into()),
+        company: None,
+        original_filename: None,
+        product_name: None,
+        user_writable: false,
+        is_self: false,
+    };
+    let (apple_exe, parsec_exe) = (signed("Apple"), signed("Parsec Cloud, Inc."));
+    let ids = |rows: Vec<(&'static str, Option<&Executable>, bool)>| {
+        probes::group_eligible(rows)
+            .into_iter()
+            .map(|f| f.id)
+            .collect::<Vec<_>>()
+    };
+    assert!(ids(vec![("parsecd", Some(&apple_exe), true)]).is_empty());
+    assert!(ids(vec![(
+        "parsecd",
+        None,
+        probes::catalog_eligible(Some(apple))
+    )])
+    .is_empty());
+    assert_eq!(
+        ids(vec![(
+            "parsecd",
+            Some(&parsec_exe),
+            probes::catalog_eligible(Some(real))
+        )]),
+        ["application:parsec"]
     );
 }
