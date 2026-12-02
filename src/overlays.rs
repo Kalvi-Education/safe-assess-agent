@@ -2,6 +2,8 @@ use crate::probes::{Capability, Finding, Status};
 
 pub const LIMITATION: &str = "Visible window metadata only, not proof of assistance or capture exclusion. System UI and legitimate utilities can match; hidden windows, other desktops and inaccessible metadata may be missed. No titles, owners, PIDs or images are returned. macOS sharing state does not establish modern capture behavior. Windows capture affinity and non-activating style are read from window metadata only; hooks and hidden or other-desktop windows are not inspected.";
 
+pub const LIMITATION_NO_CAPTURE_PERMISSION: &str = "Visible window metadata only, not proof of assistance. Capture exclusion could not be checked without Screen Recording permission, because macOS then reports other apps' windows as not shareable. System UI and legitimate utilities can match; hidden windows, other desktops and inaccessible metadata may be missed. No titles, owners, PIDs or images are returned.";
+
 const WS_EX_TOPMOST: u32 = 0x8;
 const WS_EX_TRANSPARENT: u32 = 0x20;
 const WS_EX_LAYERED: u32 = 0x80000;
@@ -14,15 +16,56 @@ pub struct Observations {
     pub restricted: usize,
     pub no_activate: usize,
     pub incomplete: bool,
+    /// macOS sharing state is not counted: without Screen Recording permission it reads 0
+    /// for every other app's window.
+    pub sharing_unchecked: bool,
 }
 
+/// macOS system UI owners (menu bar is "Window Server" at layer 24). Owner names only; never
+/// titles, and never returned in findings.
+const MAC_SYSTEM_OWNERS: [&str; 9] = [
+    "Window Server",
+    "Dock",
+    "Control Center",
+    "Notification Center",
+    "SystemUIServer",
+    "Spotlight",
+    "loginwindow",
+    "TextInputMenuAgent",
+    "Wallpaper",
+];
+
 impl Observations {
+    pub fn new(capture_permission: bool) -> Self {
+        Self {
+            sharing_unchecked: !capture_permission,
+            ..Self::default()
+        }
+    }
+
+    /// Like `mac_window`, but system UI owners are scanned without counting as overlays.
+    pub fn mac_owned_window(
+        &mut self,
+        owner: Option<&str>,
+        layer: Option<i64>,
+        sharing: Option<i64>,
+    ) {
+        if owner.is_some_and(|owner| MAC_SYSTEM_OWNERS.contains(&owner)) {
+            self.scanned += 1;
+            return;
+        }
+        self.mac_window(layer, sharing);
+    }
+
     pub fn mac_window(&mut self, layer: Option<i64>, sharing: Option<i64>) {
         self.scanned += 1;
         match layer {
             Some(layer) if layer > 0 => self.elevated += 1,
             Some(_) => {}
             None => self.incomplete = true,
+        }
+        if self.sharing_unchecked {
+            return;
         }
         match sharing {
             Some(0) => self.restricted += 1,
@@ -79,6 +122,8 @@ pub fn apply(
     };
     capability.limitation = if capability.status == Status::Error {
         "Window metadata was incomplete or no visible windows were enumerated; overlay state is unknown. Permissions, window lifecycle and desktop/session access can limit coverage. Partial observations are not proof of assistance or capture exclusion."
+    } else if observations.sharing_unchecked {
+        LIMITATION_NO_CAPTURE_PERMISSION
     } else {
         LIMITATION
     };
@@ -121,6 +166,8 @@ pub fn scan() -> Result<Observations, &'static str> {
         fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> Ref;
         static kCGWindowLayer: Ref;
         static kCGWindowSharingState: Ref;
+        static kCGWindowOwnerName: Ref;
+        fn CGPreflightScreenCaptureAccess() -> bool;
     }
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
@@ -132,6 +179,28 @@ pub fn scan() -> Result<Observations, &'static str> {
         fn CFDictionaryGetTypeID() -> usize;
         fn CFNumberGetTypeID() -> usize;
         fn CFNumberGetValue(number: Ref, kind: isize, output: *mut c_void) -> bool;
+        fn CFStringGetTypeID() -> usize;
+        fn CFStringGetCString(string: Ref, buffer: *mut u8, size: isize, encoding: u32) -> bool;
+    }
+    unsafe fn owner(dictionary: Ref) -> Option<String> {
+        let value = unsafe { CFDictionaryGetValue(dictionary, kCGWindowOwnerName) };
+        if value.is_null() || unsafe { CFGetTypeID(value) != CFStringGetTypeID() } {
+            return None;
+        }
+        let mut buffer = [0u8; 128];
+        // kCFStringEncodingUTF8; longer names fail and are treated as non-system.
+        if !unsafe {
+            CFStringGetCString(
+                value,
+                buffer.as_mut_ptr(),
+                buffer.len() as isize,
+                0x0800_0100,
+            )
+        } {
+            return None;
+        }
+        let end = buffer.iter().position(|b| *b == 0)?;
+        String::from_utf8(buffer[..end].to_vec()).ok()
     }
     unsafe fn number(dictionary: Ref, key: Ref) -> Option<i64> {
         let value = unsafe { CFDictionaryGetValue(dictionary, key) };
@@ -139,29 +208,33 @@ pub fn scan() -> Result<Observations, &'static str> {
             return None;
         }
         let mut result = 0i64;
-        // kCFNumberSInt64Type = 4. Never read title/owner fields.
+        // kCFNumberSInt64Type = 4. Never read title fields.
         if unsafe { CFNumberGetValue(value, 4, (&mut result as *mut i64).cast()) } {
             Some(result)
         } else {
             None
         }
     }
-    // On-screen only; deliberately retain system/desktop windows rather than
-    // blanket owner exclusions. Metadata retrieval never requests screen capture.
+    // On-screen only. Owner names are read solely to skip system UI; titles are never read.
+    // Metadata retrieval never requests screen capture.
     let list = unsafe { CGWindowListCopyWindowInfo(1, 0) };
     if list.is_null() {
         return Err("CoreGraphics window enumeration failed; session or permission access may be unavailable.");
     }
-    let mut observations = Observations::default();
+    // Preflight only; never CGRequestScreenCaptureAccess, which would prompt.
+    let mut observations = Observations::new(unsafe { CGPreflightScreenCaptureAccess() });
     for index in 0..unsafe { CFArrayGetCount(list) } {
         let dictionary = unsafe { CFArrayGetValueAtIndex(list, index) };
         if dictionary.is_null() || unsafe { CFGetTypeID(dictionary) != CFDictionaryGetTypeID() } {
             observations.incomplete = true;
             continue;
         }
-        observations.mac_window(unsafe { number(dictionary, kCGWindowLayer) }, unsafe {
-            number(dictionary, kCGWindowSharingState)
-        });
+        let owner = unsafe { owner(dictionary) };
+        observations.mac_owned_window(
+            owner.as_deref(),
+            unsafe { number(dictionary, kCGWindowLayer) },
+            unsafe { number(dictionary, kCGWindowSharingState) },
+        );
     }
     unsafe {
         CFRelease(list);

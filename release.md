@@ -196,6 +196,32 @@ Packaging runs `safeagent --build-info` on the actual release binary and refuses
 manifest: a manifest signed with an externally held key (KMS/HSM, never in this repository) is a
 follow-up before production. Production publication stays disabled.
 
+## 0.3.0 release notes
+
+Details: [docs/release-0.3.0.md](docs/release-0.3.0.md). Adds the grant-authorized `close`
+command (advertised as `closeSupport` on hello), main-executable-only catalog matching on macOS,
+OS/Apple-signed exclusion from scans, system overlay-owner skip, and skips the capture-exclusion
+check without Screen Recording permission. Packaging accepts 0.2.x and 0.3.x. HIBu
+(`approvedAgentVersions`) and the backend distribution policy (`^0\.2\.\d{1,4}$`) must accept
+0.3.x before 0.3.0 is published to Dev.
+
+## Incident 28 Nov 2026: Dev downloads broken by a catalog field
+
+**What happened:** 0.2.5–0.2.7 packaging added `binarySha256` to each catalog package. The
+Assessment API validates the catalog with an exact Joi schema and rejected it with HTTP 500, so
+every "Download SafeAgent" on Dev failed from the 0.2.6 switch until the 0.2.7 catalog was
+repaired by hand (10:34 UTC). Testers saw "Installer download unavailable" and retried into the
+preflight rate limit.
+**Why it shipped:** Dev was switched after verifying installers on the VM, but no real download
+through the Assessment API was tested.
+**Fixes:**
+- The catalog carries only the server's contract keys (`CATALOG_KEYS`/`PACKAGE_KEYS` in
+  `internal-dev-catalog.py`); the inner binary hash stays in `provenance.json`.
+- `test-internal-dev-catalog.py` fails on key drift, and runs the server's own validator when
+  `NUCLEUS_APPS_DIR` is set (proven to fail on the 28 Nov catalog).
+- **Gate before switching Dev:** `NUCLEUS_APPS_DIR=… packaging/verify-dev-catalog.sh <version> <sha>`
+  must print `VALID`, then one real download through the page must return 200.
+
 ## Signed artifacts versus authenticated updates
 
 There is **no auto-updater**, authenticated update feed, client-side release-manifest verification, enforced minimum-version/anti-downgrade state or automatic rollback in this implementation. Signing and notarization establish artifact publisher/integrity checks at distribution/installation; they do not authenticate observation contents, attest a device, or guarantee that a downloaded version is the currently approved one. Release SHA-256 files detect changes only when their source is trusted; a hash downloaded alongside an untrusted installer is not independent authentication.

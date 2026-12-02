@@ -38,6 +38,12 @@ fn replies_preserve_correlation_and_do_not_claim_hello_scanned() {
     assert_eq!(reply.challenge.as_deref(), Some("0123456789abcdef"));
     assert!(reply.observed_at > 0);
     assert!(reply.findings.is_empty());
+    let json = serde_json::to_value(&reply).unwrap();
+    assert_eq!(
+        json["closeSupport"],
+        serde_json::json!({"contractVersion":1,"grantVersion":3})
+    );
+    assert_eq!(json["preflightSupport"], json["closeSupport"]);
     assert_ne!(
         reply.capabilities.processes.status,
         probes::Status::Available
@@ -54,6 +60,10 @@ fn replies_preserve_correlation_and_do_not_claim_hello_scanned() {
     assert!(!check.ok);
     assert!(check.findings.is_empty());
     assert_eq!(check.error.as_ref().unwrap().code, "UNAUTHORIZED");
+    assert!(serde_json::to_value(&check)
+        .unwrap()
+        .get("closeSupport")
+        .is_none());
     assert_eq!(check.request_id, reply.request_id);
     assert_eq!(check.challenge, reply.challenge);
     assert!(check.observed_at >= reply.observed_at);
@@ -307,6 +317,7 @@ fn renamed_binaries_match_by_original_filename_or_publisher() {
         signature,
         company: company.map(str::to_owned),
         original_filename: original.map(str::to_owned),
+        product_name: None,
         user_writable: false,
         is_self: false,
     };
@@ -349,6 +360,7 @@ fn unverified_executables_are_counted_but_never_from_unknown_or_self() {
         signature,
         company: None,
         original_filename: None,
+        product_name: None,
         user_writable,
         is_self,
     };
@@ -432,6 +444,7 @@ fn mac_team_id_matches_renamed_app_and_user_writable_paths() {
         signature: Signature::Signed("53Q6R32WPB".into()),
         company: None,
         original_filename: None,
+        product_name: None,
         user_writable: false,
         is_self: false,
     };
@@ -513,6 +526,7 @@ fn catalog_0_2_4_publisher_match_catches_renamed_messengers() {
             signature: Signature::Signed(signer.into()),
             company: None,
             original_filename: None,
+            product_name: None,
             user_writable: false,
             is_self: false,
         };
@@ -548,4 +562,206 @@ fn linux_helpers_classify_units_sessions_and_paths() {
     assert!(user_writable_linux("/tmp/x", home));
     assert!(!user_writable_linux("/usr/bin/python3", home));
     assert!(!user_writable_linux("/opt/google/chrome/chrome", home));
+}
+
+#[test]
+fn renamed_rustdesk_and_getscreen_are_caught_by_identity_not_filename() {
+    use safeagent::signing::{Executable, Signature};
+    let exe = |signature, company: Option<&str>, original: Option<&str>, product: Option<&str>| {
+        Executable {
+            signature,
+            company: company.map(str::to_owned),
+            original_filename: original.map(str::to_owned),
+            product_name: product.map(str::to_owned),
+            user_writable: false,
+            is_self: false,
+        }
+    };
+    // Real identities read from the vendor installers (Nov 2026).
+    let rustdesk_signed = exe(Signature::Signed("PURSLANE".into()), None, None, None);
+    let rustdesk_stripped = exe(
+        Signature::Unsigned,
+        None,
+        Some("rustdesk.exe"),
+        Some("RustDesk"),
+    );
+    let rustdesk_product_only = exe(Signature::Unknown, None, None, Some("RustDesk"));
+    let rustdesk_mac = exe(
+        Signature::Signed("HZF9JMC8YN".into()),
+        None,
+        None,
+        Some("com.carriez.rustdesk"),
+    );
+    let getscreen_signed = exe(
+        Signature::Signed("POINT B LTD".into()),
+        Some("Point B Ltd"),
+        None,
+        None,
+    );
+    let getscreen_company = exe(
+        Signature::Unsigned,
+        Some("Point B Ltd"),
+        None,
+        Some("Getscreen.me"),
+    );
+    let getscreen_mac = exe(
+        Signature::Signed("C27DXG66ZZ".into()),
+        None,
+        None,
+        Some("com.getscreen.me"),
+    );
+    let innocent = exe(
+        Signature::Signed("Spotify AB".into()),
+        Some("Spotify AB"),
+        None,
+        Some("Spotify"),
+    );
+    let ids = |list: Vec<(&str, &Executable)>| -> Vec<String> {
+        probes::group_processes(list.into_iter().map(|(n, e)| (n, Some(e))))
+            .into_iter()
+            .filter(|f| f.id.starts_with("application:"))
+            .map(|f| f.id)
+            .collect()
+    };
+    for (name, identity, want) in [
+        ("notes.exe", &rustdesk_signed, "application:rustdesk"),
+        ("svc.exe", &rustdesk_stripped, "application:rustdesk"),
+        ("helper.exe", &rustdesk_product_only, "application:rustdesk"),
+        ("Notes", &rustdesk_mac, "application:rustdesk"),
+        ("calc.exe", &getscreen_signed, "application:getscreen"),
+        ("updater.exe", &getscreen_company, "application:getscreen"),
+        ("Helper", &getscreen_mac, "application:getscreen"),
+    ] {
+        assert_eq!(ids(vec![(name, identity)]), [want], "{name}");
+    }
+    // Plain names still work, and an innocent signed app is never matched.
+    assert_eq!(
+        ids(vec![("rustdesk.exe", &innocent)]),
+        ["application:rustdesk"]
+    );
+    assert_eq!(
+        ids(vec![("getscreen.exe", &innocent)]),
+        ["application:getscreen"]
+    );
+    assert_eq!(ids(vec![("Spotify.exe", &innocent)]), Vec::<String>::new());
+}
+
+#[test]
+fn support_trace_records_command_timing_and_error_without_content() {
+    use safeagent::{messaging_traced, Trace};
+    let challenge = "SECRET-CORRELATION-VALUE-12345";
+    let frame = |command: &str| {
+        let body = serde_json::json!({"protocolVersion":2,
+            "requestId":"12345678-1234-4234-8234-123456789abc",
+            "command":command,"challenge":challenge});
+        let bytes = serde_json::to_vec(&body).unwrap();
+        let mut framed = (bytes.len() as u32).to_ne_bytes().to_vec();
+        framed.extend(bytes);
+        framed
+    };
+    let mut input = frame("hello");
+    input.extend(frame("check"));
+    input.extend(frame("unknown-thing"));
+    let mut trace = Trace::default();
+    messaging_traced(
+        &mut std::io::Cursor::new(input),
+        &mut Vec::new(),
+        &mut trace,
+    )
+    .unwrap();
+    let summary = trace.summary();
+    assert!(summary.starts_with("total="), "{summary}");
+    assert!(summary.contains("hello:"), "{summary}");
+    assert!(
+        summary.contains("check:") && summary.contains(":UNAUTHORIZED"),
+        "{summary}"
+    );
+    // Unknown commands are bucketed, never echoed; request content never reaches the log.
+    assert!(
+        summary.contains("other:") && !summary.contains("unknown-thing"),
+        "{summary}"
+    );
+    assert!(
+        !summary.contains(challenge) && !summary.contains("12345678-1234"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn only_top_level_mac_app_main_executables_count_for_catalog() {
+    let home = Some("/Users/zigyasu");
+    for path in [
+        "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+        "/Applications/WhatsApp.app/Contents/MacOS/WhatsApp",
+        "/Applications/Grammarly Desktop.app/Contents/MacOS/Grammarly Desktop",
+        "/Users/zigyasu/Applications/Comet.app/Contents/MacOS/Comet",
+        "/opt/homebrew/bin/node",
+    ] {
+        assert!(probes::main_app_executable(path, home), "{path}");
+    }
+    for path in [
+        "/Applications/WhatsApp.app/Contents/PlugIns/ServiceExtension.appex/Contents/MacOS/ServiceExtension",
+        "/Applications/Grammarly Desktop.app/Contents/Library/LaunchAgents/Grammarly Desktop Helper.app/Contents/MacOS/Grammarly Desktop Helper",
+        "/Users/zigyasu/Library/Application Support/com.grammarly.ProjectLlama/Grammarly Desktop Update Service",
+        "/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/A/Helpers/browser_crashpad_handler",
+        "/Applications/Perplexity.app/Contents/Frameworks/Perplexity Helper.app/Contents/MacOS/Perplexity Helper",
+        "/Applications/Slack.app/Contents/XPCServices/Updater.xpc/Contents/MacOS/Updater",
+        "/Applications/ChatGPT.app/Contents/Resources/helper",
+    ] {
+        assert!(!probes::main_app_executable(path, home), "{path}");
+    }
+}
+
+#[test]
+fn ineligible_background_processes_never_produce_catalog_findings() {
+    let findings = probes::group_eligible([
+        ("ServiceExtension", None, false),
+        ("Grammarly Desktop Helper", None, false),
+        ("Grammarly Desktop", None, false),
+        ("WhatsApp", None, true),
+    ]);
+    let ids: Vec<_> = findings.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(ids, ["application:whatsapp"]);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn os_owned_parsecd_never_matches_but_real_parsec_does() {
+    use safeagent::signing::{Executable, Signature};
+    use std::path::Path;
+    let apple =
+        Path::new("/System/Library/PrivateFrameworks/CoreParsec.framework/Versions/A/parsecd");
+    assert!(!probes::catalog_eligible(Some(apple)));
+    let real = Path::new("/Applications/Parsec.app/Contents/MacOS/parsecd");
+    assert!(probes::catalog_eligible(Some(real)));
+    let signed = |signer: &str| Executable {
+        signature: Signature::Signed(signer.into()),
+        company: None,
+        original_filename: None,
+        product_name: None,
+        user_writable: false,
+        is_self: false,
+    };
+    let (apple_exe, parsec_exe) = (signed("Apple"), signed("Parsec Cloud, Inc."));
+    let ids = |rows: Vec<(&'static str, Option<&Executable>, bool)>| {
+        probes::group_eligible(rows)
+            .into_iter()
+            .map(|f| f.id)
+            .collect::<Vec<_>>()
+    };
+    assert!(ids(vec![("parsecd", Some(&apple_exe), true)]).is_empty());
+    assert!(ids(vec![(
+        "parsecd",
+        None,
+        probes::catalog_eligible(Some(apple))
+    )])
+    .is_empty());
+    assert_eq!(
+        ids(vec![(
+            "parsecd",
+            Some(&parsec_exe),
+            probes::catalog_eligible(Some(real))
+        )]),
+        ["application:parsec"]
+    );
 }

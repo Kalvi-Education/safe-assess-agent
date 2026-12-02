@@ -27,6 +27,12 @@ RING = "test-only:" + "A" * 43
 
 
 class CatalogTests(unittest.TestCase):
+    def test_version_pattern_accepts_only_0_2_and_0_3_patch_versions(self):
+        for good in ("0.2.8", "0.3.0", "0.3.12"):
+            self.assertTrue(catalog.VERSION_PATTERN.fullmatch(good), good)
+        for bad in ("0.4.0", "1.3.0", "0.3", "0.3.0-rc1", "0.3.x", " 0.3.0"):
+            self.assertFalse(catalog.VERSION_PATTERN.fullmatch(bad), bad)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -36,13 +42,13 @@ class CatalogTests(unittest.TestCase):
             "SOURCE_SHA": SOURCE, "GITHUB_SHA": WORKFLOW, "GITHUB_RUN_ID": "123",
             "GITHUB_RUN_ATTEMPT": "1", "SAFEAGENT_AUTH_PUBLIC_KEYS": RING,
         }
-        metadata = json.dumps({"packages": [{"name": "safeagent", "version": "0.2.1"}]})
+        metadata = json.dumps({"packages": [{"name": "safeagent", "version": "0.3.0"}]})
         for target, suffix in provenance.TARGETS.items():
             folder = self.root / f"safeagent-UNSIGNED-DEV-{SOURCE}-{target}"
             folder.mkdir()
             dist = folder / "dist"
             dist.mkdir()
-            (dist / f"safeagent-0.2.1-{suffix}").write_bytes(target.encode())
+            (dist / f"safeagent-0.3.0-{suffix}").write_bytes(target.encode())
             exe = "safeagent.exe" if target.endswith("windows-msvc") else "safeagent"
             binary = folder / "target" / target / "release" / exe
             binary.parent.mkdir(parents=True)
@@ -85,7 +91,7 @@ class CatalogTests(unittest.TestCase):
         uploads = self.validate()
         self.assertEqual(len(uploads), 10)
         name, data = uploads[-1]
-        self.assertEqual(name, f"internal-dev/0.2.1/{SOURCE}/catalog.json")
+        self.assertEqual(name, f"internal-dev/0.3.0/{SOURCE}/catalog.json")
         record = json.loads(data)
         self.assertEqual(record["extensionId"], catalog.DEV_ID)
         self.assertEqual(record["wireProtocolVersion"], 2)
@@ -104,6 +110,48 @@ class CatalogTests(unittest.TestCase):
         subprocess.run([sys.executable, "-B", catalog.__file__, "--artifacts", str(self.root),
                         "--catalog", str(output)], env=os.environ | self.env, check=True)
         self.assertEqual(output.read_bytes(), data)
+
+    def test_catalog_matches_server_contract_and_rejects_extra_fields(self):
+        # 28 Nov 2026 incident: an extra package field made the Assessment API reject the
+        # catalog (HTTP 500) and broke every Dev download. Any key drift must fail here first.
+        record = json.loads(self.validate()[-1][1])
+        catalog.check_server_contract(record)
+        self.assertEqual(set(record), catalog.CATALOG_KEYS)
+        for package in record["packages"]:
+            self.assertEqual(set(package), catalog.PACKAGE_KEYS)
+            self.assertNotIn("binarySha256", package)
+        drift = json.loads(json.dumps(record))
+        drift["packages"][0]["binarySha256"] = "0" * 64
+        with self.assertRaises(ValueError):
+            catalog.check_server_contract(drift)
+        drift = json.loads(json.dumps(record))
+        drift["extra"] = True
+        with self.assertRaises(ValueError):
+            catalog.check_server_contract(drift)
+
+    def test_catalog_passes_the_real_server_schema_when_available(self):
+        # Runs the Assessment API's own Joi validator when a nucleus-apps checkout is present
+        # (NUCLEUS_APPS_DIR); skipped otherwise. Release operators run it before switching Dev.
+        root = os.environ.get("NUCLEUS_APPS_DIR")
+        policy = Path(root or "") / "apps/assessment/src/modules/v2/safeagent/distribution.policy.js"
+        if not root or not policy.is_file():
+            self.skipTest("NUCLEUS_APPS_DIR not set; server schema check NOT_RUN")
+        record = json.loads(self.validate()[-1][1])
+        # The server pins the approved Dev key IDs and ring hash; the fixture uses a test ring, so
+        # substitute only those identity values. Every key name and structure is checked as built.
+        record["publicKeyIds"] = ["dev-monitoring-20261016", "dev-preflight-20261016"]
+        record["publicKeyRingSha256"] = "a6e741c2cb7b08d0bdc90e2ad33f8f23e2bdb17a9ef2889f501e749596eb7a96"
+        script = (
+            "process.env.ASSESSMENT_V2_SAFEAGENT_VERSION=process.argv[2];"
+            "process.env.ASSESSMENT_V2_SAFEAGENT_SOURCE_COMMIT=process.argv[3];"
+            "const p=require(process.argv[1]);"
+            "try{p.catalog(JSON.parse(require('fs').readFileSync(0,'utf8')));process.stdout.write('VALID')}"
+            "catch(e){process.stdout.write('INVALID '+e.message)}"
+        )
+        result = subprocess.run(["node", "-e", script, str(policy), record["agentVersion"], record["sourceCommit"]],
+                                input=json.dumps(record), capture_output=True, text=True,
+                                cwd=policy.parents[4], check=False)
+        self.assertEqual(result.stdout, "VALID", result.stdout + result.stderr)
 
     def test_invalid_bundle_stops_publish_cli_before_cloud_import(self):
         (self.root / "unexpected").mkdir()
@@ -154,7 +202,7 @@ class CatalogTests(unittest.TestCase):
         original = {p.name: p.read_bytes() for p in self.folder.iterdir()}
         changes = {
             "sourceCommit": "c" * 40, "workflowCommit": "c" * 40,
-            "runId": "124", "runAttempt": "2", "agentVersion": "0.3.0",
+            "runId": "124", "runAttempt": "2", "agentVersion": "0.3.1",
             "target": "unsupported", "extensionIds": ["a" * 32],
             "publicKeyIds": ["unapproved"], "publicKeyRingSha256": "c" * 64,
             "signatureStatus": "signed", "developmentOnly": False, "notarized": True,

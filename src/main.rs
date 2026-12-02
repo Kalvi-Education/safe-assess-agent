@@ -61,7 +61,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !safeagent::approved_origin(origin) {
         return Err("Native messaging origin is not in the compiled extension allowlist".into());
     }
-    safeagent::messaging(&mut io::stdin().lock(), &mut io::stdout().lock())?;
+    let mut trace = safeagent::Trace::default();
+    let outcome = safeagent::messaging_traced(
+        &mut io::stdin().lock(),
+        &mut io::stdout().lock(),
+        &mut trace,
+    );
+    TRACE.with(|slot| *slot.borrow_mut() = Some(trace.summary()));
+    outcome?;
     Ok(())
 }
 
@@ -93,18 +100,48 @@ fn log_outcome(outcome: &str) {
     }
 }
 
+thread_local! {
+    static TRACE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Argument shape for support, never values: count plus whether the first looks like an
+/// extension origin, `messaging` or a flag (Chrome sends one origin; Windows may add
+/// `--parent-window=N`).
+fn argument_shape() -> String {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let first = match args.first().map(String::as_str) {
+        None => "none",
+        Some(arg) if arg.starts_with("chrome-extension://") => "origin",
+        Some("messaging") => "messaging",
+        Some(arg) if arg.starts_with('-') => "flag",
+        Some(_) => "other",
+    };
+    format!("argc={} first={first}", args.len())
+}
+
 fn main() {
-    match run() {
-        Ok(()) => log_outcome("exit ok"),
+    let result = run();
+    let trace = TRACE.with(|slot| slot.borrow_mut().take());
+    let detail = trace.map(|t| format!(" {t}")).unwrap_or_default();
+    match result {
+        Ok(()) => log_outcome(&format!("exit ok{detail}")),
         Err(error) => {
             let code = if error.to_string().contains("allowlist") {
                 "origin_rejected"
             } else if error.to_string().starts_with("Usage") {
                 "bad_arguments"
+            } else if error.downcast_ref::<std::io::Error>().is_some() {
+                "io_error"
             } else {
                 "error"
             };
-            log_outcome(&format!("exit {code}"));
+            // Arguments are logged only as a shape, and only when they were the problem.
+            let shape = if code == "bad_arguments" || code == "origin_rejected" {
+                format!(" {}", argument_shape())
+            } else {
+                String::new()
+            };
+            log_outcome(&format!("exit {code}{shape}{detail}"));
             eprintln!("safeagent: {error}");
             std::process::exit(1);
         }

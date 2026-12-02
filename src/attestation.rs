@@ -137,6 +137,8 @@ struct SignedResult<'a> {
     observed_at: u64,
     capabilities: std::collections::BTreeMap<&'static str, &'a crate::probes::Status>,
     findings: Vec<SignedFinding<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    close_result: Option<&'a crate::close::CloseResult>,
     attestation: SignedAttestation<'a>,
 }
 
@@ -154,6 +156,7 @@ pub struct ResultInput<'a> {
     pub observed_at: u64,
     pub capabilities: &'a crate::probes::Capabilities,
     pub findings: &'a [crate::probes::Finding],
+    pub close_result: Option<&'a crate::close::CloseResult>,
     pub attestation: &'a Attestation,
 }
 
@@ -193,6 +196,7 @@ pub fn result_bytes(input: &ResultInput) -> Option<Vec<u8>> {
                     .unwrap_or(1),
             })
             .collect(),
+        close_result: input.close_result,
         attestation: SignedAttestation {
             key_protection: input.attestation.key_protection,
             self_hash: input.attestation.self_hash.as_deref(),
@@ -303,6 +307,7 @@ mod tests {
             signature: Signature::Signed(signer.into()),
             company: None,
             original_filename: None,
+            product_name: None,
             user_writable: false,
             is_self: false,
         })
@@ -334,6 +339,7 @@ mod tests {
             signature: Signature::Unsigned,
             company: None,
             original_filename: None,
+            product_name: None,
             user_writable: true,
             is_self: false,
         };
