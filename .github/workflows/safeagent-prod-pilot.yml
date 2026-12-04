@@ -1,0 +1,103 @@
+name: SafeAgent Prod pilot packages (unsigned, no publication)
+# Builds the three UNSIGNED installers bound to the Prod HIBu extension
+# identity and the Prod key ring. It never publishes: artifacts stay on this
+# workflow run (14 days) until someone downloads and distributes them on
+# purpose. Students must be told verbally that this is an unsigned pilot build.
+# The signed release (safeagent-release.yml) and Internal Dev packaging are
+# separate and unaffected.
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: 'Reviewed full 40-character commit SHA reachable from main'
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  package:
+    environment: safeagent-prod-pilot
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            arch: x64
+          - os: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      TARGET: ${{ matrix.target }}
+      SAFEAGENT_ALLOWED_EXTENSION_IDS: >-
+        ${{ vars.SAFEAGENT_ALLOWED_EXTENSION_IDS }}
+      SAFEAGENT_AUTH_PUBLIC_KEYS: ${{ vars.SAFEAGENT_AUTH_PUBLIC_KEYS }}
+    steps:
+      - name: Require protected main, immutable source and Prod identity
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REF_PROTECTED" = true
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          prod_id=hmlbkgmomdnmpekmppmklmnbphhjncmk
+          test "$SAFEAGENT_ALLOWED_EXTENSION_IDS" = "$prod_id"
+          test -n "$SAFEAGENT_AUTH_PUBLIC_KEYS"
+          ! grep -q -E '(^|,)dev-' <<< "$SAFEAGENT_AUTH_PUBLIC_KEYS"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify main ancestry and clean exact source before executing it
+        shell: bash
+        working-directory: .
+        run: |
+          set -euo pipefail
+          git cat-file -e "$SOURCE_SHA^{commit}"
+          git merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/main
+          git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Validate production configuration using the runtime parser
+        run: cargo run --locked --example validate-auth-config
+      - name: Install Rust target
+        run: rustup target add ${{ matrix.target }}
+      - name: Test source for this target
+        run: cargo test --locked --target ${{ matrix.target }}
+      # No -Release / --release: those sign and notarize. Deliberately unsigned.
+      - name: Build unsigned Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: >-
+          ./packaging/build-windows.ps1
+          -ExtensionIds $env:SAFEAGENT_ALLOWED_EXTENSION_IDS
+      - name: Build unsigned macOS installer
+        if: runner.os == 'macOS'
+        run: >-
+          bash packaging/build-macos.sh '${{ matrix.arch }}'
+          "$SAFEAGENT_ALLOWED_EXTENSION_IDS" --dev
+      - name: Smoke distribution binary (metadata and rejection only)
+        run: >-
+          python packaging/smoke-native.py
+          target/${{ matrix.target }}/release/safeagent
+      - name: Record provenance and checksums
+        run: python packaging/prod-pilot-provenance.py
+      # upload-artifact v4.6.2, pinned by commit
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: "safeagent-UNSIGNED-PROD-PILOT-${{ inputs.source_sha }}-\
+            ${{ matrix.target }}"
+          path: |
+            dist/*.exe
+            dist/*.pkg
+            dist/provenance.json
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
