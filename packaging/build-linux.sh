@@ -1,13 +1,14 @@
 #!/bin/bash
-# Experimental Linux .deb (amd64/arm64). Unsigned; not a supported release channel.
+# Unsigned Linux .deb (amd64/arm64) for Ubuntu/Debian with Chrome stable. Internal Dev and the unsigned
+# pilot use it; the name matches what the Assessment API catalog expects (linux-x64 / linux-arm64).
 # Usage: build-linux.sh <amd64|arm64> <extension-ids> [binary-path]
 set -euo pipefail
 arch=${1:?amd64 or arm64}
 ids=${2:?comma-separated extension IDs}
 root=$(cd "$(dirname "$0")/.." && pwd)
 case "$arch" in
-  amd64) target=x86_64-unknown-linux-gnu ;;
-  arm64) target=aarch64-unknown-linux-gnu ;;
+  amd64) target=x86_64-unknown-linux-gnu; label=x64 ;;
+  arm64) target=aarch64-unknown-linux-gnu; label=arm64 ;;
   *) echo 'Unsupported architecture' >&2; exit 1 ;;
 esac
 [[ "$ids" =~ ^[a-p]{32}(,[a-p]{32})*$ ]] || { echo 'Invalid extension IDs' >&2; exit 1; }
@@ -73,6 +74,6 @@ esac
 exit 0
 POSTRM
 chmod 755 "$pkg/DEBIAN/postinst" "$pkg/DEBIAN/prerm" "$pkg/DEBIAN/postrm"
-out="$root/dist/safeagent-$version-linux-$arch-UNSIGNED-EXPERIMENTAL.deb"
+out="$root/dist/safeagent-$version-linux-$label.deb"
 dpkg-deb --root-owner-group --build "$pkg" "$out" >/dev/null
 echo "$out"

@@ -16,6 +16,8 @@ TARGETS = {
     "x86_64-pc-windows-msvc": ("windows", "x64", "exe"),
     "aarch64-apple-darwin": ("macos", "arm64", "pkg"),
     "x86_64-apple-darwin": ("macos", "x64", "pkg"),
+    "x86_64-unknown-linux-gnu": ("linux", "x64", "deb"),
+    "aarch64-unknown-linux-gnu": ("linux", "arm64", "deb"),
 }
 
 
@@ -85,7 +87,7 @@ def validate(root, source, workflow, run_id, attempt, key_ring):
     require(len(key_ids) == len(set(key_ids)), "Duplicate key IDs")
     expected_dirs = {f"safeagent-UNSIGNED-DEV-{source}-{t}" for t in TARGETS}
     require(root.is_dir() and not root.is_symlink(), "Invalid artifact root")
-    require({p.name for p in root.iterdir()} == expected_dirs, "Require exactly all three artifacts")
+    require({p.name for p in root.iterdir()} == expected_dirs, "Require exactly all artifacts")
     VERSION = agent_version(root, source)
     prefix = f"internal-dev/{VERSION}/{source}"
     packages = []

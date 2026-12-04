@@ -11,6 +11,8 @@ TARGETS = {
     "x86_64-pc-windows-msvc": "windows-x64.exe",
     "aarch64-apple-darwin": "macos-arm64.pkg",
     "x86_64-apple-darwin": "macos-x64.pkg",
+    "x86_64-unknown-linux-gnu": "linux-x64.deb",
+    "aarch64-unknown-linux-gnu": "linux-arm64.deb",
 }
 
 
@@ -36,7 +38,7 @@ def main():
     installer = dist / f"safeagent-{version}-{TARGETS[target]}"
     if not installer.is_file():
         raise ValueError("Expected unsigned installer missing")
-    installers = list(dist.glob("*.exe")) + list(dist.glob("*.pkg"))
+    installers = list(dist.glob("*.exe")) + list(dist.glob("*.pkg")) + list(dist.glob("*.deb"))
     if installers != [installer]:
         raise ValueError("Unexpected installers in distribution directory")
     digest = hashlib.sha256(installer.read_bytes()).hexdigest()
@@ -68,7 +70,7 @@ def main():
         "installerSize": installer.stat().st_size,
         "binarySha256": binary_digest,
         "parentCheck": "enforced",
-        "os": "windows" if target.endswith("windows-msvc") else "macos",
+        "os": "windows" if target.endswith("windows-msvc") else "linux" if target.endswith("linux-gnu") else "macos",
         "arch": "x64" if target.startswith("x86_64") else "arm64",
         "selfSigner": None,
         "workflowCommit": os.environ["GITHUB_SHA"],
