@@ -222,6 +222,28 @@ through the Assessment API was tested.
 - **Gate before switching Dev:** `NUCLEUS_APPS_DIR=… packaging/verify-dev-catalog.sh <version> <sha>`
   must print `VALID`, then one real download through the page must return 200.
 
+## Prod pilot build (unsigned, 0.3.1+)
+
+[safeagent-prod-pilot.yml](.github/workflows/safeagent-prod-pilot.yml) builds the three
+installers for a bounded pilot on production, **unsigned and unnotarized**. It is a stopgap until
+trusted signing exists; it is not a release channel and never publishes anywhere.
+
+- **Identity:** exactly the Prod HIBu extension `hmlbkgmomdnmpekmppmklmnbphhjncmk`. The workflow and
+  `packaging/prod-pilot-provenance.py` refuse the Dev identity, alone or mixed in.
+- **Keys:** a Prod ring (`prod-<purpose>-<YYYYMMDD>`) in the `safeagent-prod-pilot` environment variable
+  `SAFEAGENT_AUTH_PUBLIC_KEYS`. Dev keys, duplicates and malformed entries are refused. The private
+  halves live only in Secret Manager (`assessment-prod-safeagent-*-private-key`).
+- **Version:** 0.3.1 or later within the 0.3.x line, because HIBu's Prod build approves exactly `0.3.x`
+  and 0.3.0 was built against the Dev identity.
+- **Dispatch:** protected `main`, full 40-character reviewed SHA, `safeagent-prod-pilot` environment
+  approval. Artifacts stay on the workflow run for 14 days.
+- **Not covered:** signing, notarization, Smart App Control, Gatekeeper, a trusted catalog, the Assessment
+  API serving Prod packages, or any HIBu Store state. Check each separately.
+
+Tell students verbally before they install: this is a pilot build that is not yet signed, so Windows
+(SmartScreen, possibly Smart App Control) and macOS (Gatekeeper, Open Anyway) will warn; the installer
+will be replaced by a signed one later.
+
 ## Signed artifacts versus authenticated updates
 
 There is **no auto-updater**, authenticated update feed, client-side release-manifest verification, enforced minimum-version/anti-downgrade state or automatic rollback in this implementation. Signing and notarization establish artifact publisher/integrity checks at distribution/installation; they do not authenticate observation contents, attest a device, or guarantee that a downloaded version is the currently approved one. Release SHA-256 files detect changes only when their source is trusted; a hash downloaded alongside an untrusted installer is not independent authentication.
