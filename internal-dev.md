@@ -226,8 +226,8 @@ orphan cleanup procedures before pilot use.
    Set the repository upload flag only after infrastructure/gates are reviewed.
    Dispatch from protected main with `source_sha=<full reviewed SHA>` and
    `publish_to_dev_gcs=true`. Packaging-only remains the default.
-2. All three matrix targets must succeed. The upload job downloads only artifacts
-   from **this run**, requires all three exact target directories and exactly one
+2. All five matrix targets (Windows x64, macOS arm64/x64, Linux x64/arm64) must succeed. The upload job downloads only artifacts
+   from **this run**, requires all five exact target directories and exactly one
    intended installer + provenance + checksums in each. It recomputes hashes/sizes,
    checks version, target, fixed extension identity, public key ring fingerprint,
    full source/workflow commits, run ID/attempt and protocol declarations. Unknown
@@ -409,7 +409,7 @@ Do not add `--publish` locally; publication belongs to the approved CI job.
 The catalog validator checks the exact key-ring fingerprint/shape; the preceding
 Rust validator is responsible for cryptographic public-key validation. Both run
 in the workflow. Output must be outside the artifact root to retain its strict
-three-directory shape on repeated validation.
+five-directory shape on repeated validation.
 
 Python tests use synthetic installer bytes and mocked storage, including a local
 catalog CLI invocation with no Google SDK installed. They prove manifest/hash and
@@ -426,3 +426,14 @@ only after production approval and provisioned signing/publishing environments;
 its blast radius is the manual signed release workflow, not runtime enforcement.
 The internal workflow neither reads nor enables that flag. Production signing,
 notarization, device lifecycle evidence and cross-app rollout gates remain open.
+
+## Linux (Ubuntu/Debian, Chrome stable)
+
+The Internal Dev workflow builds unsigned `.deb` packages on `ubuntu-24.04` (x64) and
+`ubuntu-24.04-arm` (arm64), named `safeagent-<version>-linux-<x64|arm64>.deb`. They install under
+`/opt/kalvium/safeagent` with Chrome and Chromium native-messaging symlinks and no daemon. The
+Assessment API catalog and the Student install page already accept both targets.
+
+Known limitation: Linux cannot observe overlay or capture-exclusion windows, so the check reports
+`overlays: unsupported` and cannot return a clean result. Keep Linux on advisory papers until a
+Required policy for it is decided. Chromium, Snap and Flatpak browsers are unsupported.
