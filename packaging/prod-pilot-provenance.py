@@ -16,6 +16,8 @@ TARGETS = {
     "x86_64-pc-windows-msvc": "windows-x64.exe",
     "aarch64-apple-darwin": "macos-arm64.pkg",
     "x86_64-apple-darwin": "macos-x64.pkg",
+    "x86_64-unknown-linux-gnu": "linux-x64.deb",
+    "aarch64-unknown-linux-gnu": "linux-arm64.deb",
 }
 # HIBu's Prod build approves exactly the 0.3.x line. 0.3.0 was the Dev-ID build and shares its
 # installer filenames, so a Prod pilot must be 0.3.1 or later.
@@ -63,7 +65,7 @@ def main():
     dist = Path("dist")
     installer = dist / f"safeagent-{version}-{TARGETS[target]}"
     require(installer.is_file(), "Expected unsigned installer missing")
-    installers = list(dist.glob("*.exe")) + list(dist.glob("*.pkg"))
+    installers = list(dist.glob("*.exe")) + list(dist.glob("*.pkg")) + list(dist.glob("*.deb"))
     require(installers == [installer], "Unexpected installers in distribution directory")
     digest = hashlib.sha256(installer.read_bytes()).hexdigest()
     binary = Path("target") / target / "release" / ("safeagent.exe" if target.endswith("windows-msvc") else "safeagent")
@@ -90,7 +92,7 @@ def main():
         "installerSize": installer.stat().st_size,
         "binarySha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "parentCheck": "enforced",
-        "os": "windows" if target.endswith("windows-msvc") else "macos",
+        "os": "windows" if target.endswith("windows-msvc") else "linux" if target.endswith("linux-gnu") else "macos",
         "arch": "x64" if target.startswith("x86_64") else "arm64",
         "selfSigner": None,
         "workflowCommit": os.environ["GITHUB_SHA"],
