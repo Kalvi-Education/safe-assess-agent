@@ -239,6 +239,11 @@ trusted signing exists; it is not a release channel and never publishes anywhere
   approval. Artifacts stay on the workflow run for 14 days.
 - **Linux:** the `.deb` is built only from 0.3.2 and cannot observe overlays (`overlays: unsupported`), so Linux
   students sit advisory papers until a Required policy for Linux is decided.
+- **Catalog and hosting (manual, after approval):** download the run's five artifacts, then
+  `python3 packaging/prod-pilot-catalog.py --artifacts <dir> --source <sha> --ring ~/.config/kalvium/safeagent-prod/ring.txt --catalog catalog.json`
+  validates everything offline. Run `test-prod-pilot-catalog.py` with `NUCLEUS_APPS_DIR` set to check it
+  against the Assessment API's `prod-pilot` schema. `--publish --bucket <private Prod bucket>` is
+  create-only and refuses the Dev bucket; it needs Application Default Credentials approved for that bucket.
 - **Not covered:** signing, notarization, Smart App Control, Gatekeeper, a trusted catalog, the Assessment
   API serving Prod packages, or any HIBu Store state. Check each separately.
 
