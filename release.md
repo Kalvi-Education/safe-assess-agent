@@ -222,10 +222,10 @@ through the Assessment API was tested.
 - **Gate before switching Dev:** `NUCLEUS_APPS_DIR=… packaging/verify-dev-catalog.sh <version> <sha>`
   must print `VALID`, then one real download through the page must return 200.
 
-## Prod pilot build (unsigned, 0.3.1+)
+## Prod pilot build (unsigned, 0.3.2+ for Linux)
 
-[safeagent-prod-pilot.yml](.github/workflows/safeagent-prod-pilot.yml) builds the three
-installers for a bounded pilot on production, **unsigned and unnotarized**. It is a stopgap until
+[safeagent-prod-pilot.yml](.github/workflows/safeagent-prod-pilot.yml) builds the five
+installers (Windows x64, macOS arm64/x64, Linux x64/arm64 `.deb`) for a bounded pilot on production, **unsigned and unnotarized**. It is a stopgap until
 trusted signing exists; it is not a release channel and never publishes anywhere.
 
 - **Identity:** exactly the Prod HIBu extension `hmlbkgmomdnmpekmppmklmnbphhjncmk`. The workflow and
@@ -237,6 +237,8 @@ trusted signing exists; it is not a release channel and never publishes anywhere
   and 0.3.0 was built against the Dev identity.
 - **Dispatch:** protected `main`, full 40-character reviewed SHA, `safeagent-prod-pilot` environment
   approval. Artifacts stay on the workflow run for 14 days.
+- **Linux:** the `.deb` is built only from 0.3.2 and cannot observe overlays (`overlays: unsupported`), so Linux
+  students sit advisory papers until a Required policy for Linux is decided.
 - **Not covered:** signing, notarization, Smart App Control, Gatekeeper, a trusted catalog, the Assessment
   API serving Prod packages, or any HIBu Store state. Check each separately.
 

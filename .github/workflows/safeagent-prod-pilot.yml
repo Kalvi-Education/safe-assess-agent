@@ -1,5 +1,5 @@
 name: SafeAgent Prod pilot packages (unsigned, no publication)
-# Builds the three UNSIGNED installers bound to the Prod HIBu extension
+# Builds the five UNSIGNED installers bound to the Prod HIBu extension
 # identity and the Prod key ring. It never publishes: artifacts stay on this
 # workflow run (14 days) until someone downloads and distributes them on
 # purpose. Students must be told verbally that this is an unsigned pilot build.
@@ -30,6 +30,14 @@ jobs:
           - os: macos-15-intel
             target: x86_64-apple-darwin
             arch: x64
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: x64
+            deb: amd64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: arm64
+            deb: arm64
     runs-on: ${{ matrix.os }}
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
@@ -83,12 +91,21 @@ jobs:
         run: >-
           bash packaging/build-macos.sh '${{ matrix.arch }}'
           "$SAFEAGENT_ALLOWED_EXTENSION_IDS" --dev
-      - name: Smoke distribution binary (metadata and rejection only)
+      - name: Build unsigned Linux .deb
+        if: runner.os == 'Linux'
         run: >-
-          python packaging/smoke-native.py
-          target/${{ matrix.target }}/release/safeagent
+          bash packaging/build-linux.sh '${{ matrix.deb }}'
+          "$SAFEAGENT_ALLOWED_EXTENSION_IDS"
+      - name: Smoke distribution binary (metadata and rejection only)
+        shell: bash
+        run: |
+          PY=python3; [ "$RUNNER_OS" = Windows ] && PY=python
+          "$PY" packaging/smoke-native.py target/${{ matrix.target }}/release/safeagent
       - name: Record provenance and checksums
-        run: python packaging/prod-pilot-provenance.py
+        shell: bash
+        run: |
+          PY=python3; [ "$RUNNER_OS" = Windows ] && PY=python
+          "$PY" packaging/prod-pilot-provenance.py
       # upload-artifact v4.6.2, pinned by commit
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -97,6 +114,7 @@ jobs:
           path: |
             dist/*.exe
             dist/*.pkg
+            dist/*.deb
             dist/provenance.json
             dist/SHA256SUMS
           if-no-files-found: error
