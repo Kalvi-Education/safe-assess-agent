@@ -37,6 +37,24 @@ the **server verifying signed, bound results**, not from hiding the local channe
   running as the same user from asking the OS to sign with it.
 - Unsigned macOS builds have no key at all: every macOS pilot result is unsigned.
 
+## Linux (experimental)
+
+Linux has no publisher code signatures or user-mode key store comparable to CNG/Secure Enclave,
+so both checks are deliberately weaker than on Windows/macOS:
+
+- **Parent check:** the direct parent's `/proc/<ppid>/exe` must be exactly
+  `/opt/google/chrome/chrome` (Google Chrome stable package), and that file and every directory up
+  to `/` must be owned by root and not group/other-writable. Chromium, Beta/Dev/Canary, snap,
+  flatpak, deleted binaries and orphaned hosts (ppid 1) are refused. This proves a path and owner,
+  not a signature: root (an admin student) can replace that binary or spoof the check, the same
+  class as an admin bypass elsewhere. Chrome launches hosts directly via fork/exec, so no
+  intermediate process is walked.
+- **Device key:** software ECDSA P-256 in `$XDG_DATA_HOME/kalvium/safeagent/device-key` (fallback
+  `~/.local/share/...`), dir `0700`, file `0600`, owned by the user. Wrong owner/mode/symlinks
+  fail closed (unsigned result); the key is never repaired or regenerated. Any process running as
+  that user, or root, can read and copy it. Results report `keyProtection: "software"`, the same
+  value as the Windows software-KSP fallback, so the server can flag them.
+
 ## Residual risk
 
 A patched agent on the student's own machine can still use that install's key to sign false

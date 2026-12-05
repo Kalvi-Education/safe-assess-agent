@@ -1,6 +1,8 @@
 pub mod attestation;
 pub mod auth;
 pub mod close;
+#[cfg(target_os = "linux")]
+mod device_key_linux;
 #[cfg(target_os = "macos")]
 mod device_key_macos;
 #[cfg(target_os = "windows")]
@@ -225,6 +227,16 @@ fn parent_verdict() -> attestation::Parent {
     if attestation::any_parent_allowed() {
         return attestation::Parent::Trusted;
     }
+    #[cfg(target_os = "linux")]
+    {
+        linux_parent_verdict()
+    }
+    #[cfg(not(target_os = "linux"))]
+    chain_parent_verdict()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn chain_parent_verdict() -> attestation::Parent {
     let mut identifier = signing::Identifier::default();
     let mut chain = Vec::new();
     let mut pid = std::process::id();
@@ -250,6 +262,28 @@ fn parent_verdict() -> attestation::Parent {
     verdict
 }
 
+#[cfg(target_os = "linux")]
+fn linux_parent_verdict() -> attestation::Parent {
+    use std::os::unix::fs::MetadataExt;
+    let ppid = unsafe { libc::getppid() } as u32;
+    let exe = std::fs::read_link(format!("/proc/{ppid}/exe"))
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok());
+    // The parent may have exited (and its PID been reused) while the link was read.
+    if unsafe { libc::getppid() } as u32 != ppid {
+        return attestation::Parent::Untrusted;
+    }
+    attestation::linux_parent(ppid, exe.as_deref(), |path| {
+        std::fs::symlink_metadata(path)
+            .ok()
+            .map(|m| attestation::Owner {
+                uid: m.uid(),
+                mode: m.mode(),
+            })
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
 fn parent_of(pid: u32) -> Option<(u32, String)> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
     let mut system = System::new();

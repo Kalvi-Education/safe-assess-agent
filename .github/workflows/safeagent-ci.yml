@@ -84,7 +84,7 @@ jobs:
           "$SAFEAGENT_ALLOWED_EXTENSION_IDS"
       - name: Install, launch like Chrome, remove
         run: |
-          sudo dpkg -i dist/safeagent-*-linux-amd64-*.deb
+          sudo dpkg -i dist/safeagent-*-linux-x64.deb
           python3 packaging/smoke-native.py /opt/kalvium/safeagent/safeagent
           host=com.kalvium.safeagent.json
           test -L "/etc/opt/chrome/native-messaging-hosts/$host"

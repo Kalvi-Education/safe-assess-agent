@@ -89,7 +89,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_complete_catalog_and_local_cli(self):
         uploads = self.validate()
-        self.assertEqual(len(uploads), 10)
+        self.assertEqual(len(uploads), 16)
         name, data = uploads[-1]
         self.assertEqual(name, f"internal-dev/0.3.0/{SOURCE}/catalog.json")
         record = json.loads(data)
@@ -99,7 +99,7 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(record["supportsPreflight"])
         self.assertTrue(record["developmentOnly"])
         self.assertEqual(record["signatureStatus"], "unsigned")
-        self.assertEqual(len(record["packages"]), 3)
+        self.assertEqual(len(record["packages"]), 5)
         self.assertNotIn(b"https://", data)
         self.assertNotIn(RING.encode(), data)
         for package in record["packages"]:
@@ -162,7 +162,7 @@ class CatalogTests(unittest.TestCase):
             capture_output=True, text=True,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Require exactly all three artifacts", result.stderr)
+        self.assertIn("Require exactly all artifacts", result.stderr)
         self.assertFalse(output.exists())
 
     def test_missing_target_or_extra_artifact_rejected(self):
@@ -187,7 +187,7 @@ class CatalogTests(unittest.TestCase):
             self.validate()
 
     def test_modified_installer_and_checksums_rejected(self):
-        installer = next(p for p in self.folder.iterdir() if p.suffix in (".pkg", ".exe"))
+        installer = next(p for p in self.folder.iterdir() if p.suffix in (".pkg", ".exe", ".deb"))
         original = installer.read_bytes()
         installer.write_bytes(b"tampered")
         with self.assertRaises(ValueError):
@@ -228,7 +228,7 @@ class CatalogTests(unittest.TestCase):
     def test_symlink_rejected(self):
         if os.name == "nt":
             self.skipTest("Creating symlinks requires Windows developer privileges")
-        installer = next(p for p in self.folder.iterdir() if p.suffix in (".pkg", ".exe"))
+        installer = next(p for p in self.folder.iterdir() if p.suffix in (".pkg", ".exe", ".deb"))
         real = Path(self.temp.name) / "real"
         installer.rename(real)
         installer.symlink_to(real)

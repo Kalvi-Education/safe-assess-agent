@@ -34,6 +34,11 @@ windows = { version = "0.57", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Linux has no OS key store SafeAgent can use without a daemon; software P-256 key on disk.
+[target.'cfg(target_os = "linux")'.dependencies]
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+libc = "0.2"
+
 [profile.release]
 lto = true
 codegen-units = 1

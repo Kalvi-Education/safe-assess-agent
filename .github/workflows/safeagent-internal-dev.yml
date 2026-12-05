@@ -29,6 +29,14 @@ jobs:
           - os: macos-15-intel
             target: x86_64-apple-darwin
             arch: x64
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: x64
+            deb: amd64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: arm64
+            deb: arm64
     runs-on: ${{ matrix.os }}
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
@@ -72,16 +80,26 @@ jobs:
       - name: Build unsigned macOS installer
         if: runner.os == 'macOS'
         run: bash packaging/build-macos.sh '${{ matrix.arch }}' "$SAFEAGENT_ALLOWED_EXTENSION_IDS" --dev
+      - name: Build unsigned Linux .deb
+        if: runner.os == 'Linux'
+        run: bash packaging/build-linux.sh '${{ matrix.deb }}' "$SAFEAGENT_ALLOWED_EXTENSION_IDS"
       - name: Smoke distribution binary (metadata and rejection only)
-        run: python packaging/smoke-native.py target/${{ matrix.target }}/release/safeagent
+        shell: bash
+        run: |
+          PY=python3; [ "$RUNNER_OS" = Windows ] && PY=python
+          "$PY" packaging/smoke-native.py target/${{ matrix.target }}/release/safeagent
       - name: Record provenance and checksums
-        run: python packaging/internal-dev-provenance.py
+        shell: bash
+        run: |
+          PY=python3; [ "$RUNNER_OS" = Windows ] && PY=python
+          "$PY" packaging/internal-dev-provenance.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: safeagent-UNSIGNED-DEV-${{ inputs.source_sha }}-${{ matrix.target }}
           path: |
             dist/*.exe
             dist/*.pkg
+            dist/*.deb
             dist/provenance.json
             dist/SHA256SUMS
           if-no-files-found: error
@@ -143,7 +161,7 @@ jobs:
           pattern: safeagent-UNSIGNED-DEV-${{ inputs.source_sha }}-*
           path: ${{ runner.temp }}/safeagent-artifacts
           merge-multiple: false
-      - name: Validate all three installers, provenance, checksums and generate catalog
+      - name: Validate every installer, provenance, checksums and generate catalog
         run: >-
           python3 -B packaging/internal-dev-catalog.py
           --artifacts "$RUNNER_TEMP/safeagent-artifacts"
@@ -237,7 +255,7 @@ jobs:
             cp "$dir/provenance.json" "$evidence/$target.provenance.json"
             count=$((count + 1))
           done
-          test "$count" -eq 3
+          test "$count" -eq 5
           shopt -s nullglob nocaseglob
           installers=("$evidence"/*.msi "$evidence"/*.pkg "$evidence"/*.exe "$evidence"/*.deb)
           shopt -u nullglob nocaseglob
