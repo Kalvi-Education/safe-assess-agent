@@ -19,6 +19,8 @@ pub struct Observations {
     /// macOS sharing state is not counted: without Screen Recording permission it reads 0
     /// for every other app's window.
     pub sharing_unchecked: bool,
+    elevated_owners: Vec<String>,
+    restricted_owners: Vec<String>,
 }
 
 /// macOS system UI owners (menu bar is "Window Server" at layer 24). Owner names only; never
@@ -54,7 +56,17 @@ impl Observations {
             self.scanned += 1;
             return;
         }
+        let elevated = self.elevated;
+        let restricted = self.restricted;
         self.mac_window(layer, sharing);
+        if let Some(owner) = owner {
+            if self.elevated > elevated {
+                crate::probes::add_display_name(&mut self.elevated_owners, owner);
+            }
+            if self.restricted > restricted {
+                crate::probes::add_display_name(&mut self.restricted_owners, owner);
+            }
+        }
     }
 
     pub fn mac_window(&mut self, layer: Option<i64>, sharing: Option<i64>) {
@@ -127,21 +139,24 @@ pub fn apply(
     } else {
         LIMITATION
     };
-    for (id, label, count) in [
+    for (id, label, count, display_names) in [
         (
             "overlay:elevated-window",
             "Potential overlay window properties",
             observations.elevated,
+            observations.elevated_owners,
         ),
         (
             "overlay:sharing-restricted",
             "Windows hidden from screen capture",
             observations.restricted,
+            observations.restricted_owners,
         ),
         (
             "overlay:no-activate",
             "Always-on-top windows that do not take focus",
             observations.no_activate,
+            Vec::new(),
         ),
     ] {
         if count > 0 {
@@ -149,6 +164,7 @@ pub fn apply(
                 id: id.into(),
                 category: "overlay",
                 label: label.to_string(),
+                display_names,
                 process_count: None,
                 display_count: None,
                 window_count: Some(count),

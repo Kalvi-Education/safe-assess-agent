@@ -129,6 +129,7 @@ fn mac_non_system_or_unknown_owner_still_flagged() {
         .find(|f| f.id == "overlay:elevated-window")
         .unwrap();
     assert_eq!(elevated.window_count, Some(3));
+    assert_eq!(elevated.display_names, ["Cluely", "window server"]);
     assert!(findings.iter().all(|f| !f.label.contains("Cluely")));
 }
 

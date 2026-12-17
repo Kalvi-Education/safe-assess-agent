@@ -537,6 +537,11 @@ impl Connection {
             );
         }
         let observed = matches!(request.command.as_str(), "preflight" | "check" | "close");
+        if request.command != "preflight" {
+            for finding in &mut reply.findings {
+                finding.display_names.clear();
+            }
+        }
         let (challenge, instance) = (ctx.challenge.clone(), ctx.instance_id.clone());
         if [
             &reply.capabilities.processes,

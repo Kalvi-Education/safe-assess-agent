@@ -89,6 +89,7 @@ impl Observations {
                 id,
                 category: CATEGORY,
                 label,
+                display_names: Vec::new(),
                 process_count: None,
                 display_count: None,
                 window_count: None,
