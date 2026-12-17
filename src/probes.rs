@@ -29,12 +29,31 @@ pub struct Finding {
     pub id: String,
     pub category: &'static str,
     pub label: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub display_names: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub process_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_count: Option<usize>,
+}
+
+pub(crate) fn add_display_name(names: &mut Vec<String>, name: &str) {
+    if names.len() >= 5 || name.contains(['/', '\\']) {
+        return;
+    }
+    let name: String = name
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(24)
+        .collect();
+    let name = name.trim();
+    if !name.is_empty() && !names.iter().any(|existing| existing == name) {
+        names.push(name.to_owned());
+    }
 }
 
 const PROCESS_LIMITATION: &str = "Visible process names plus fixed-name remote-access service lookups and the Windows remote-session flag; exact catalog matches are not verified identities or evidence of active use. Hidden, renamed, inaccessible and browser-hosted applications may be missed; services that cannot be queried are not reported. No executable paths, arguments, PIDs, service inventory or full process inventory are returned.";
@@ -673,13 +692,17 @@ pub fn group_eligible<'a>(
 ) -> Vec<Finding> {
     let mut counts = [0usize; APPLICATIONS.len()];
     let (mut unsigned, mut user_writable) = (0usize, 0usize);
+    let mut unsigned_names = Vec::new();
     for (name, executable, eligible) in processes {
         let eligible = eligible && !apple_platform(executable);
         if let Some(index) = eligible.then(|| catalog_index(name, executable)).flatten() {
             counts[index] += 1;
         }
         if let Some(executable) = executable.filter(|executable| !executable.is_self) {
-            unsigned += usize::from(executable.unverified());
+            if executable.unverified() {
+                unsigned += 1;
+                add_display_name(&mut unsigned_names, name);
+            }
             user_writable += usize::from(executable.user_writable);
         }
     }
@@ -691,18 +714,25 @@ pub fn group_eligible<'a>(
             id: format!("application:{id}"),
             category,
             label: (*label).to_string(),
+            display_names: Vec::new(),
             process_count: Some(count),
             display_count: None,
             window_count: None,
         })
         .collect();
     {
-        for (id, label, count) in [
-            ("executable:unsigned", "Unsigned programs running", unsigned),
+        for (id, label, count, display_names) in [
+            (
+                "executable:unsigned",
+                "Unsigned programs running",
+                unsigned,
+                unsigned_names,
+            ),
             (
                 "executable:user-writable-path",
                 "Programs running from Downloads, Desktop, Documents or Temp",
                 user_writable,
+                Vec::new(),
             ),
         ] {
             if count > 0 {
@@ -710,6 +740,7 @@ pub fn group_eligible<'a>(
                     id: id.into(),
                     category: "unverified",
                     label: label.into(),
+                    display_names,
                     process_count: Some(count),
                     display_count: None,
                     window_count: None,
@@ -734,6 +765,7 @@ pub fn apply_display_result(
                     id: "display:multiple-active".into(),
                     category: "display",
                     label: "Multiple active logical displays".to_string(),
+                    display_names: Vec::new(),
                     process_count: None,
                     display_count: Some(count),
                     window_count: None,

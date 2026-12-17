@@ -43,6 +43,7 @@ pub fn finding(virtual_machine: bool) -> Option<Finding> {
         id: "environment:virtual-machine".into(),
         category: "unverified",
         label: "Running inside a virtual machine".into(),
+        display_names: Vec::new(),
         process_count: None,
         display_count: None,
         window_count: None,

@@ -187,6 +187,10 @@ Exact response is the existing `Reply` below plus these optional fields:
   an empty finding list does NOT supply a numeric display count. Unknown/zero
   counts must remain explicitly unavailable in any minimized HIBU/backend mapping,
   never synthesized as 0 or 1 from absence of findings.
+- Successful preflight findings may include `displayNames`: up to five short process or
+  window-owner names for on-device display, without paths, window titles or PIDs.
+  Display names are not covered by result attestation and must not select close targets or
+  be persisted by the assessment server. Monitoring replies omit them.
 
 Backend/HIBU must agree on this exact response and category-to-minimized-result
 mapping before implementing their integration. Consent must be durably recorded

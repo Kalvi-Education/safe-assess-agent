@@ -239,11 +239,12 @@ orphan cleanup procedures before pilot use.
    revalidates before uploading. Generated catalog has no URLs/credentials.
 4. Immutable objects are:
    `internal-dev/<version>/<40-char-source-commit>/<rust-target>/<installer-name>`,
-   plus that target's `provenance.json` and `SHA256SUMS` (nine objects total).
-   The tenth/final object is `internal-dev/<version>/<commit>/catalog.json`.
+   plus that target's `provenance.json` and `SHA256SUMS` (15 objects total).
+   The final object is `internal-dev/<version>/<commit>/catalog.json`.
    Names are `safeagent-<version>-windows-x64.exe`,
    `safeagent-<version>-macos-arm64.pkg`, and
-   `safeagent-<version>-macos-x64.pkg`; signing status is recorded in
+   `safeagent-<version>-macos-x64.pkg`, and `safeagent-<version>-linux-{x64,arm64}.deb`;
+   signing status is recorded in
    `provenance.json` and the catalog, not in the file name. No `latest` alias is written.
 5. The schemaVersion 1 catalog records version/source/workflow/run, wire protocol
    2, preflight grant 3/support, development-only unsigned/unnotarized status,
@@ -253,8 +254,8 @@ orphan cleanup procedures before pilot use.
    compatibility approval. Approve an exact catalog path separately in backend
    configuration after inspection; its existence must not auto-enable access.
 
-GCS is not transactional across ten objects. Catalog-last is the completeness
-marker: no catalog is attempted until all nine object creates return success.
+GCS is not transactional across these objects. Catalog-last is the completeness
+marker: no catalog is attempted until all 15 target object creates return success.
 Consumers must never infer a release from a prefix listing or isolated installer.
 On any conflict (HTTP 412), timeout or interrupted upload, stop; there is no
 skip/overwrite or automatic retry. Earlier creates can leave **orphans**. A lost
