@@ -7,7 +7,7 @@ use std::rc::Rc;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signature {
     /// Valid signature. Windows: Authenticode (embedded or catalog) signer display name.
-    /// macOS: Developer Team ID, or "Apple" for platform binaries.
+    /// macOS: Developer Team ID, or "Apple" for verified Apple code.
     Signed(String),
     /// Absent, broken or untrusted signature.
     Unsigned,
@@ -573,27 +573,57 @@ mod macos_impl {
             if created != 0 || code.is_null() {
                 return false;
             }
-            let text = CFStringCreateWithBytes(
-                std::ptr::null(),
-                requirement_text.as_ptr(),
-                requirement_text.len() as isize,
-                0x0800_0100,
-                false,
-            );
-            let mut requirement = std::ptr::null();
-            let parsed = !text.is_null()
-                && SecRequirementCreateWithString(text, 0, &mut requirement) == 0
-                && !requirement.is_null();
-            let valid = parsed && SecStaticCodeCheckValidity(code, 1 << 2, requirement) == 0;
-            if !text.is_null() {
-                CFRelease(text);
-            }
-            if !requirement.is_null() {
-                CFRelease(requirement);
-            }
+            let valid = satisfies_requirement(code, &requirement_text);
             CFRelease(code);
             valid
         }
+    }
+
+    /// Fully validate executable code against an OS requirement, skipping sealed resources.
+    /// The caller retains ownership of `code`.
+    unsafe fn satisfies_requirement(code: Ref, source: &str) -> bool {
+        unsafe {
+            let text = CFStringCreateWithBytes(
+                std::ptr::null(),
+                source.as_ptr(),
+                source.len() as isize,
+                0x0800_0100,
+                false,
+            );
+            if text.is_null() {
+                return false;
+            }
+            let mut requirement = std::ptr::null();
+            let parsed = SecRequirementCreateWithString(text, 0, &mut requirement) == 0
+                && !requirement.is_null();
+            CFRelease(text);
+            let valid = parsed && SecStaticCodeCheckValidity(code, 1 << 2, requirement) == 0;
+            if !requirement.is_null() {
+                CFRelease(requirement);
+            }
+            valid
+        }
+    }
+
+    fn verified_chrome_clone(path: &str, signature: &Signature, identifier: Option<&str>) -> bool {
+        if identifier != Some("com.google.Chrome")
+            || signature != &Signature::Signed(crate::attestation::GOOGLE_TEAM_ID.into())
+        {
+            return false;
+        }
+        // Chrome changes its process image path to a code-sign clone. Verify the complete
+        // bundle, since checking its bare Mach-O loses the .app.bundle Info.plist context.
+        let Some((bundle, executable)) = path.split_once(".app.bundle/Contents/MacOS/") else {
+            return false;
+        };
+        if executable != "Google Chrome" || !bundle.contains("/com.google.Chrome.code_sign_clone/")
+        {
+            return false;
+        }
+        satisfies_team(
+            &format!("{bundle}.app.bundle"),
+            crate::attestation::GOOGLE_TEAM_ID,
+        )
     }
 
     // kSecCSBasicValidateOnly: check the signature structure without hashing every page or
@@ -602,6 +632,20 @@ mod macos_impl {
     const SIGNING_INFORMATION: u32 = 1 << 1;
     const UNSIGNED: [i32; 3] = [-67062, -67061, -67045];
     const UTF8: u32 = 0x0800_0100;
+
+    fn classified_signature(
+        valid: i32,
+        platform: bool,
+        team: Option<String>,
+        apple: bool,
+    ) -> Signature {
+        match valid {
+            0 if platform || apple => Signature::Signed("Apple".into()),
+            0 => team.map_or(Signature::Unsigned, Signature::Signed),
+            code if UNSIGNED.contains(&code) => Signature::Unsigned,
+            _ => Signature::Unknown,
+        }
+    }
 
     #[derive(Default)]
     pub struct Identifier {
@@ -628,13 +672,15 @@ mod macos_impl {
             let text = String::from_utf8_lossy(&path).into_owned();
             let (signature, bundle) = signature(&path);
             let home = std::env::var("HOME").ok();
+            let user_writable = user_writable_mac(&text, home.as_deref())
+                && !verified_chrome_clone(&text, &signature, bundle.as_deref());
             let executable = Rc::new(Executable {
                 signature,
                 company: None,
                 original_filename: None,
                 // macOS: the signing identifier / bundle ID (e.g. com.carriez.rustdesk) survives a rename.
                 product_name: bundle,
-                user_writable: user_writable_mac(&text, home.as_deref()),
+                user_writable,
                 is_self: *self_path == path,
             });
             self.by_path.insert(path, executable.clone());
@@ -691,22 +737,95 @@ mod macos_impl {
             let valid = SecStaticCodeCheckValidity(code, BASIC_VALIDATE_ONLY, std::ptr::null());
             let mut info = std::ptr::null();
             let copied = SecCodeCopySigningInformation(code, SIGNING_INFORMATION, &mut info);
-            CFRelease(code);
             if copied != 0 || info.is_null() {
+                CFRelease(code);
+                if !info.is_null() {
+                    CFRelease(info);
+                }
                 return (Signature::Unknown, None);
             }
             let identifier = string(info, kSecCodeInfoIdentifier);
             let team = string(info, kSecCodeInfoTeamIdentifier);
             let platform = !CFDictionaryGetValue(info, kSecCodeInfoPlatformIdentifier).is_null();
             CFRelease(info);
-            let signature = match valid {
-                0 if platform => Signature::Signed("Apple".into()),
-                // Ad-hoc signatures (no Team ID) carry no publisher identity.
-                0 => team.map_or(Signature::Unsigned, Signature::Signed),
-                code if UNSIGNED.contains(&code) => Signature::Unsigned,
-                _ => Signature::Unknown,
-            };
+            // Apple ships valid non-platform components without a Team ID (for example
+            // MobileDeviceUpdater). Absence of a Team ID does not establish ad-hoc signing.
+            let apple = valid == 0
+                && !platform
+                && team.is_none()
+                && satisfies_requirement(code, "anchor apple");
+            CFRelease(code);
+            let signature = classified_signature(valid, platform, team, apple);
             (signature, identifier)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn apple_requirement_distinguishes_apple_code_from_ad_hoc_code_without_a_team() {
+            assert_eq!(
+                classified_signature(0, false, None, true),
+                Signature::Signed("Apple".into())
+            );
+            assert_eq!(
+                classified_signature(0, false, None, false),
+                Signature::Unsigned
+            );
+            assert_eq!(
+                classified_signature(0, false, Some("Vendor".into()), false),
+                Signature::Signed("Vendor".into())
+            );
+            assert_eq!(
+                classified_signature(-1, false, None, true),
+                Signature::Unknown
+            );
+            assert_eq!(
+                classified_signature(-67062, false, None, false),
+                Signature::Unsigned
+            );
+        }
+
+        #[test]
+        fn clone_exemption_requires_a_valid_google_signature_and_expected_main_executable() {
+            let path = "/private/var/folders/test/X/com.google.Chrome.code_sign_clone/code_sign_clone.test/Google Chrome.app.bundle/Contents/MacOS/Google Chrome";
+            assert!(!verified_chrome_clone(
+                path,
+                &Signature::Unsigned,
+                Some("com.google.Chrome")
+            ));
+            assert!(!verified_chrome_clone(
+                path,
+                &Signature::Unknown,
+                Some("com.google.Chrome")
+            ));
+            assert!(!verified_chrome_clone(
+                path,
+                &Signature::Signed("Other publisher".into()),
+                Some("com.google.Chrome")
+            ));
+            // A convincing path and signer metadata cannot replace OS verification of the file.
+            assert!(!verified_chrome_clone(
+                path,
+                &Signature::Signed(crate::attestation::GOOGLE_TEAM_ID.into()),
+                Some("com.google.Chrome")
+            ));
+            assert!(!verified_chrome_clone(
+                path,
+                &Signature::Signed(crate::attestation::GOOGLE_TEAM_ID.into()),
+                Some("com.google.OtherApp")
+            ));
+        }
+
+        #[test]
+        #[ignore = "requires unrestricted access to the host Security.framework verifier"]
+        fn native_system_signature_remains_apple() {
+            assert_eq!(
+                signature(b"/usr/bin/true").0,
+                Signature::Signed("Apple".into())
+            );
         }
     }
 }

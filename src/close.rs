@@ -1,5 +1,8 @@
-//! Consented close of catalog apps named by an `assessment-close` grant.
-use crate::signing::Executable;
+//! Consented close of catalog apps and eligible unverified user programs named by a grant.
+use crate::{
+    probes::{UNSIGNED_LABEL, USER_FOLDER_LABEL},
+    signing::{Executable, Signature},
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -62,9 +65,25 @@ pub fn plan<'a>(
             continue;
         }
         if let Some(e) = c.executable {
-            // Apple platform binaries are OS processes even when a catalog alias matches.
+            // Verified Apple components remain protected even when a catalog alias matches.
             if e.is_self || crate::probes::apple_platform(Some(e)) {
                 continue;
+            }
+            // These labels authorize only processes actually matching the corresponding
+            // probe, after the same-user, main-app and protection checks above. Unknown
+            // signatures never qualify as unsigned. No arbitrary PID comes from the page.
+            for (label, matches) in [
+                (UNSIGNED_LABEL, e.unverified()),
+                (
+                    USER_FOLDER_LABEL,
+                    e.user_writable && e.signature != Signature::Unknown,
+                ),
+            ] {
+                if matches {
+                    if let Some(pids) = plan.get_mut(label) {
+                        pids.push(c.pid);
+                    }
+                }
             }
         }
         let Some((category, label)) = crate::probes::catalog_entry(c.name, c.executable) else {
@@ -146,21 +165,29 @@ pub fn run(labels: &[String]) -> CloseResult {
         ),
         labels,
     );
-    let targets: Vec<(Pid, u64)> = plan
-        .values()
-        .flatten()
+    // One process can match a catalog label and both executable findings. Signal it once.
+    let unique: std::collections::BTreeSet<_> = plan.values().flatten().copied().collect();
+    let targets: Vec<_> = unique
+        .into_iter()
         .filter_map(|pid| {
-            let pid = Pid::from_u32(*pid);
-            Some((pid, system.process(pid)?.start_time()))
+            let pid = Pid::from_u32(pid);
+            let process = system.process(pid)?;
+            Some((
+                pid,
+                process.start_time(),
+                process.exe().map(std::path::Path::to_path_buf),
+            ))
         })
         .collect();
-    let pids: Vec<Pid> = targets.iter().map(|(pid, _)| *pid).collect();
-    // A pid reused by another process after exit counts as closed and is never signalled.
+    let pids: Vec<Pid> = targets.iter().map(|(pid, ..)| *pid).collect();
+    // Exclude observed PID reuse or executable changes from subsequent close phases.
     let alive = |system: &System, pid: Pid| {
-        targets.iter().any(|(p, start)| {
+        targets.iter().any(|(p, start, image)| {
             *p == pid
                 && system.process(pid).is_some_and(|q| {
-                    q.start_time() == *start && q.status() != ProcessStatus::Zombie
+                    q.start_time() == *start
+                        && q.exe() == image.as_deref()
+                        && q.status() != ProcessStatus::Zombie
                 })
         })
     };
@@ -170,7 +197,7 @@ pub fn run(labels: &[String]) -> CloseResult {
             system.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&pids),
                 true,
-                ProcessRefreshKind::nothing(),
+                ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
             );
             if !pids.iter().any(|pid| alive(system, *pid)) || Instant::now() >= deadline {
                 return;
@@ -179,7 +206,17 @@ pub fn run(labels: &[String]) -> CloseResult {
         }
     };
     if !pids.is_empty() {
-        polite(&system, &pids);
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&pids),
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+        );
+        let current: Vec<Pid> = pids
+            .iter()
+            .copied()
+            .filter(|p| alive(&system, *p))
+            .collect();
+        polite(&system, &current);
         wait(&mut system, POLITE_WAIT);
         let remaining: Vec<Pid> = pids
             .iter()
@@ -247,7 +284,6 @@ fn force(_: &sysinfo::System, pids: &[sysinfo::Pid]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::signing::Signature;
 
     fn exe(signature: Signature, is_self: bool) -> Executable {
         Executable {
@@ -311,6 +347,70 @@ mod tests {
         assert!(plan["Unsigned programs running"].is_empty());
         assert!(plan["Screen overlay window"].is_empty());
         assert!(!plan.contains_key("Node.js runtime") && !plan.contains_key("Slack"));
+    }
+
+    #[test]
+    fn executable_labels_select_only_the_requested_matching_processes() {
+        let unsigned = exe(Signature::Unsigned, false);
+        let mut downloaded = exe(Signature::Signed("Vendor".into()), false);
+        downloaded.user_writable = true;
+        let mut unknown = exe(Signature::Unknown, false);
+        unknown.user_writable = true;
+        let candidates = || {
+            [
+                cand(1, "custom-tool", Some(&unsigned)),
+                cand(2, "downloaded-tool", Some(&downloaded)),
+                cand(3, "unreadable-tool", Some(&unknown)),
+            ]
+        };
+        let unsigned_plan = plan(candidates(), &labels(&[UNSIGNED_LABEL]));
+        assert_eq!(unsigned_plan[UNSIGNED_LABEL], [1]);
+        let folder_plan = plan(candidates(), &labels(&[USER_FOLDER_LABEL]));
+        assert_eq!(folder_plan[USER_FOLDER_LABEL], [2]);
+        let unrelated = plan(candidates(), &labels(&["Running inside a virtual machine"]));
+        assert!(unrelated.values().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn executable_labels_never_override_process_protections() {
+        let mut unsigned = exe(Signature::Unsigned, false);
+        unsigned.user_writable = true;
+        let mut me = unsigned.clone();
+        me.is_self = true;
+        let mut apple = unsigned.clone();
+        apple.signature = Signature::Signed("Apple".into());
+        let mut system = cand(1, "system-service", Some(&unsigned));
+        system.protected = true;
+        let mut other = cand(2, "other-user", Some(&unsigned));
+        other.same_user = false;
+        let mut helper = cand(3, "background-helper", Some(&unsigned));
+        helper.eligible = false;
+        let result = plan(
+            [
+                system,
+                other,
+                helper,
+                cand(4, "safeagent", Some(&me)),
+                cand(5, "Apple service", Some(&apple)),
+                cand(6, "Google Chrome", Some(&unsigned)),
+                cand(7, "Google Chrome Helper (Renderer)", Some(&unsigned)),
+                cand(8, "msedge.exe", Some(&unsigned)),
+                cand(9, "Chromium", Some(&unsigned)),
+            ],
+            &labels(&[UNSIGNED_LABEL, USER_FOLDER_LABEL]),
+        );
+        assert!(result.values().all(Vec::is_empty), "{result:?}");
+    }
+
+    #[test]
+    fn a_process_can_match_multiple_requested_labels() {
+        let mut node = exe(Signature::Unsigned, false);
+        node.user_writable = true;
+        let result = plan(
+            [cand(1, "node", Some(&node))],
+            &labels(&["Node.js runtime", UNSIGNED_LABEL, USER_FOLDER_LABEL]),
+        );
+        assert!(result.values().all(|pids| pids == &[1]));
     }
 
     #[test]

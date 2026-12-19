@@ -1,6 +1,9 @@
 use crate::signing::{Executable, Signature};
 use serde::Serialize;
 
+pub const UNSIGNED_LABEL: &str = "Unsigned programs running";
+pub const USER_FOLDER_LABEL: &str = "Programs running from Downloads, Desktop, Documents or Temp";
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Status {
@@ -667,7 +670,7 @@ pub fn os_location(path: &std::path::Path) -> bool {
         .any(|p| path.starts_with(p))
 }
 
-/// Apple platform binary ("Apple" signer); never a third-party catalog app.
+/// Verified Apple component ("Apple" signer); never a third-party catalog app.
 pub fn apple_platform(executable: Option<&Executable>) -> bool {
     executable.is_some_and(|e| e.signature == Signature::Signed("Apple".into()))
 }
@@ -693,6 +696,7 @@ pub fn group_eligible<'a>(
     let mut counts = [0usize; APPLICATIONS.len()];
     let (mut unsigned, mut user_writable) = (0usize, 0usize);
     let mut unsigned_names = Vec::new();
+    let mut user_writable_names = Vec::new();
     for (name, executable, eligible) in processes {
         let eligible = eligible && !apple_platform(executable);
         if let Some(index) = eligible.then(|| catalog_index(name, executable)).flatten() {
@@ -703,7 +707,10 @@ pub fn group_eligible<'a>(
                 unsigned += 1;
                 add_display_name(&mut unsigned_names, name);
             }
-            user_writable += usize::from(executable.user_writable);
+            if executable.user_writable {
+                user_writable += 1;
+                add_display_name(&mut user_writable_names, name);
+            }
         }
     }
     let mut findings: Vec<Finding> = APPLICATIONS
@@ -724,15 +731,15 @@ pub fn group_eligible<'a>(
         for (id, label, count, display_names) in [
             (
                 "executable:unsigned",
-                "Unsigned programs running",
+                UNSIGNED_LABEL,
                 unsigned,
                 unsigned_names,
             ),
             (
                 "executable:user-writable-path",
-                "Programs running from Downloads, Desktop, Documents or Temp",
+                USER_FOLDER_LABEL,
                 user_writable,
-                Vec::new(),
+                user_writable_names,
             ),
         ] {
             if count > 0 {

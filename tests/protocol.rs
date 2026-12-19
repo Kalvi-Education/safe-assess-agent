@@ -384,6 +384,8 @@ fn unverified_executables_are_counted_but_never_from_unknown_or_self() {
             ("executable:user-writable-path", "unverified", Some(1)),
         ]
     );
+    assert_eq!(findings[0].display_names, ["tool.exe"]);
+    assert_eq!(findings[1].display_names, ["tool.exe"]);
 }
 
 #[test]
