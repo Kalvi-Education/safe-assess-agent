@@ -382,12 +382,30 @@ connection, never stored. Preflight and close grants are rejected cross-purpose 
 The parent check runs before grant verification.
 
 Only labels named in the grant, in categories ai-assistant, remote-desktop, screen-recorder,
-communication or editor, are closed. Never closed: own pid and the whole parent chain, other users'
+communication or editor, are closed. From 0.3.4, the same grant can also name the exact labels
+`Unsigned programs running` and `Programs running from Downloads, Desktop, Documents or Temp`.
+These select only same-user, eligible user programs whose native executable identity actually
+matches the corresponding finding. Unknown signatures do not qualify for either executable
+close scope. Other `unverified` labels, such as virtual-machine findings, are not closeable.
+Never closed: own pid and the whole parent chain, other users'
 processes, OS locations, Apple-signed processes, SafeAgent, Chrome/Chromium/Edge (incl. helpers).
+Background components excluded by the existing main-app eligibility rules stay protected.
 macOS/Linux: SIGTERM, wait ≤5 s, SIGKILL, wait ≤2.5 s. Windows: `WM_CLOSE` to top-level windows,
-then `TerminateProcess`. A process is still running only if pid and start time both match.
+then `TerminateProcess`. Duplicate targets are signaled once. PID, start time and image path
+are refreshed before the polite phase and while waiting before force termination; this is
+best-effort process observation, not an atomic OS identity guarantee.
 
 The signed reply carries `purpose:"assessment-close"`, `preflightId`, `assessmentSlug` and
 `closeResult:{closed[],stillRunning[],notFound[]}` (labels only; no PIDs or paths); `closeResult` is
-covered by the `kalvium.safeagent.result.v1` signature. Uncloseable labels (unverified, overlay,
-display) and labels with no eligible process are returned in `notFound`.
+covered by the `kalvium.safeagent.result.v1` signature. Uncloseable labels (other unverified
+signals, overlay, display) and labels with no eligible process are returned in `notFound`.
+Outcomes describe eligible targets only; protected processes may still contribute to a finding.
+Callers must perform a fresh authorized preflight after close rather than infer readiness from
+`closed`. The command does not delete files or close unrelated processes.
+
+0.3.4 keeps the wire and grant schemas unchanged. The Assessment API and Student UI must allow
+the two exact executable labels, include them in consent, and retain the protections above.
+Require agent version 0.3.4 or later before advertising the expanded scope. Older agents can
+return `notFound` for these labels. Preflight now includes the existing bounded `displayNames`
+for user-folder findings as well; paths and PIDs still never leave the agent.
+See [executable close rollout and validation](docs/executable-close.md).

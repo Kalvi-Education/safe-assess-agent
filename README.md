@@ -47,6 +47,7 @@ not become clean scans or automatic penalties.
 | [Hardening plan](docs/security-hardening-plan.md) | Items 1-7, decisions, cross-repo contract |
 | [Pilot release validation](docs/pilot-release-validation.md) | Single acceptance checklist: automated gates and post-packaging runtime tests |
 | [Student update flow](docs/upgrade-flow.md) | In-place upgrade guarantees and the HIBu/backend update contract |
+| [Executable close](docs/executable-close.md) | 0.3.4 grant-scoped close of eligible unsigned/user-folder programs, protections and coordinated rollout |
 | [Configuration template](.env.example) | Build inputs and workflow configuration; not automatically loaded |
 
 ## Independent merge, packaging and pilot gates
