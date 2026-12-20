@@ -406,7 +406,7 @@ owner still produces the existing overlay findings, now with the owner's executa
 remain `unsupported`.
 
 **High-risk unsigned programs.** New finding `executable:unsigned-user-folder`
-(category `unverified`, label `Unsigned programs started from Downloads, Desktop,
+(category `unverified`, label `Unsigned programs from Downloads, Desktop,
 Documents or Temp`, `processCount`, `displayNames`): unsigned (never `Unknown`) main
 programs running from a user folder. This exact label is accepted by `close`, after the
 existing same-user, protected, browser, self and ancestor checks. The broad
