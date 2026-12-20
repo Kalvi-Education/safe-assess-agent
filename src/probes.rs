@@ -559,8 +559,7 @@ const PUBLISHERS: &[(&str, &[&str])] = &[
 ];
 
 pub const HIGH_RISK_ID: &str = "executable:unsigned-user-folder";
-pub const HIGH_RISK_LABEL: &str =
-    "Unsigned programs started from Downloads, Desktop, Documents or Temp";
+pub const HIGH_RISK_LABEL: &str = "Unsigned programs from Downloads, Desktop, Documents or Temp";
 
 /// Unsigned (never Unknown) and run from a user folder; not SafeAgent itself.
 pub fn high_risk_executable(executable: &Executable) -> bool {
