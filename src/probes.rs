@@ -558,6 +558,14 @@ const PUBLISHERS: &[(&str, &[&str])] = &[
     ("bandicam", &["Bandicam Company"]),
 ];
 
+pub const HIGH_RISK_ID: &str = "executable:unsigned-user-folder";
+pub const HIGH_RISK_LABEL: &str = "Unsigned programs from Downloads, Desktop, Documents or Temp";
+
+/// Unsigned (never Unknown) and run from a user folder; not SafeAgent itself.
+pub fn high_risk_executable(executable: &Executable) -> bool {
+    executable.unverified() && executable.user_writable
+}
+
 fn alias_index(name: &str) -> Option<usize> {
     let normalized = name.to_ascii_lowercase();
     let basename = normalized.strip_suffix(".exe").unwrap_or(&normalized);
@@ -691,8 +699,8 @@ pub fn group_eligible<'a>(
     processes: impl IntoIterator<Item = (&'a str, Option<&'a Executable>, bool)>,
 ) -> Vec<Finding> {
     let mut counts = [0usize; APPLICATIONS.len()];
-    let (mut unsigned, mut user_writable) = (0usize, 0usize);
-    let mut unsigned_names = Vec::new();
+    let (mut unsigned, mut user_writable, mut high_risk) = (0usize, 0usize, 0usize);
+    let (mut unsigned_names, mut high_risk_names) = (Vec::new(), Vec::new());
     for (name, executable, eligible) in processes {
         let eligible = eligible && !apple_platform(executable);
         if let Some(index) = eligible.then(|| catalog_index(name, executable)).flatten() {
@@ -704,6 +712,12 @@ pub fn group_eligible<'a>(
                 add_display_name(&mut unsigned_names, name);
             }
             user_writable += usize::from(executable.user_writable);
+            // Same rule on every OS: an unsigned main program the student started from their own
+            // Downloads/Desktop/Documents/Temp. Rare on honest machines, and always closeable.
+            if eligible && high_risk_executable(executable) {
+                high_risk += 1;
+                add_display_name(&mut high_risk_names, name);
+            }
         }
     }
     let mut findings: Vec<Finding> = APPLICATIONS
@@ -734,6 +748,7 @@ pub fn group_eligible<'a>(
                 user_writable,
                 Vec::new(),
             ),
+            (HIGH_RISK_ID, HIGH_RISK_LABEL, high_risk, high_risk_names),
         ] {
             if count > 0 {
                 findings.push(Finding {
@@ -784,7 +799,70 @@ pub fn apply_display_result(
     }
 }
 
-pub fn scan() -> (Capabilities, Vec<Finding>) {
+/// Server-signed extra blocklist entries matched by executable basename, original filename,
+/// product name or publisher, exactly like built-in catalog entries.
+pub fn policy_findings<'a>(
+    blocked: &[crate::auth::BlockedApp],
+    processes: impl IntoIterator<Item = (&'a str, Option<&'a Executable>, bool)>,
+) -> Vec<Finding> {
+    let basename = |value: &str| {
+        let value = value.to_ascii_lowercase();
+        value.strip_suffix(".exe").unwrap_or(&value).to_owned()
+    };
+    let mut counts = vec![0usize; blocked.len()];
+    for (name, executable, eligible) in processes {
+        if !eligible || apple_platform(executable) || executable.is_some_and(|e| e.is_self) {
+            continue;
+        }
+        let names: Vec<String> = std::iter::once(name)
+            .chain(executable.and_then(|e| e.original_filename.as_deref()))
+            .chain(executable.and_then(|e| e.product_name.as_deref()))
+            .map(basename)
+            .collect();
+        let publishers: Vec<&str> = executable
+            .into_iter()
+            .flat_map(|e| {
+                let signer = match &e.signature {
+                    Signature::Signed(signer) => Some(signer.as_str()),
+                    _ => None,
+                };
+                [signer, e.company.as_deref()]
+            })
+            .flatten()
+            .collect();
+        for (index, app) in blocked.iter().enumerate() {
+            let by_name = app.names.iter().any(|n| names.contains(&basename(n)));
+            let by_publisher = app
+                .publishers
+                .iter()
+                .any(|p| publishers.iter().any(|q| q.eq_ignore_ascii_case(p)));
+            if by_name || by_publisher {
+                counts[index] += 1;
+            }
+        }
+    }
+    blocked
+        .iter()
+        .zip(counts)
+        .filter(|(_, count)| *count > 0)
+        .filter_map(|(app, count)| {
+            let category = crate::close::CLOSEABLE
+                .iter()
+                .find(|c| **c == app.category)?;
+            Some(Finding {
+                id: format!("policy:{}", app.id),
+                category,
+                label: app.label.clone(),
+                display_names: Vec::new(),
+                process_count: Some(count),
+                display_count: None,
+                window_count: None,
+            })
+        })
+        .collect()
+}
+
+pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>) {
     #[allow(unused_mut)]
     let mut caps = capabilities();
     #[allow(unused_mut)]
@@ -824,6 +902,12 @@ pub fn scan() -> (Capabilities, Vec<Finding>) {
                     .iter()
                     .map(|(name, executable, eligible)| (*name, executable.as_deref(), *eligible)),
             );
+            findings.extend(policy_findings(
+                blocked,
+                identities
+                    .iter()
+                    .map(|(name, executable, eligible)| (*name, executable.as_deref(), *eligible)),
+            ));
             // Unqueryable services stay unreported rather than failing the probe:
             // per-service ACLs vary and must not turn honest machines into PROBE_FAILED.
             findings.extend(crate::remote::scan().findings());

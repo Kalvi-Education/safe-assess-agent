@@ -1,4 +1,5 @@
-//! Consented close of catalog apps named by an `assessment-close` grant.
+//! Consented close of catalog apps and high-risk unsigned user-folder programs named by an
+//! `assessment-close` grant.
 use crate::signing::Executable;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -55,6 +56,15 @@ pub fn plan<'a>(
     candidates: impl IntoIterator<Item = Candidate<'a>>,
     labels: &[String],
 ) -> BTreeMap<String, Vec<u32>> {
+    plan_with_policy(candidates, labels, &[])
+}
+
+/// As `plan`, plus server-signed blocklist entries closeable by their exact label.
+pub fn plan_with_policy<'a>(
+    candidates: impl IntoIterator<Item = Candidate<'a>>,
+    labels: &[String],
+    blocked: &[crate::auth::BlockedApp],
+) -> BTreeMap<String, Vec<u32>> {
     let mut plan: BTreeMap<String, Vec<u32>> =
         labels.iter().map(|l| (l.clone(), Vec::new())).collect();
     for c in candidates {
@@ -67,6 +77,28 @@ pub fn plan<'a>(
                 continue;
             }
         }
+        // The high-risk group is closeable by its exact label, after the same protections above.
+        if let Some(pids) = c
+            .executable
+            .filter(|e| crate::probes::high_risk_executable(e))
+            .and_then(|_| plan.get_mut(crate::probes::HIGH_RISK_LABEL))
+        {
+            pids.push(c.pid);
+        }
+        for app in blocked {
+            let matched = !crate::probes::policy_findings(
+                std::slice::from_ref(app),
+                [(c.name, c.executable, true)],
+            )
+            .is_empty();
+            if matched {
+                if let Some(pids) = plan.get_mut(&app.label) {
+                    if !pids.contains(&c.pid) {
+                        pids.push(c.pid);
+                    }
+                }
+            }
+        }
         let Some((category, label)) = crate::probes::catalog_entry(c.name, c.executable) else {
             continue;
         };
@@ -74,7 +106,9 @@ pub fn plan<'a>(
             continue;
         }
         if let Some(pids) = plan.get_mut(label) {
-            pids.push(c.pid);
+            if !pids.contains(&c.pid) {
+                pids.push(c.pid);
+            }
         }
     }
     plan
@@ -95,7 +129,7 @@ pub fn outcome(plan: &BTreeMap<String, Vec<u32>>, alive: impl Fn(u32) -> bool) -
     result
 }
 
-pub fn run(labels: &[String]) -> CloseResult {
+pub fn run(labels: &[String], blocked: &[crate::auth::BlockedApp]) -> CloseResult {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
     let mut system = System::new();
     system.refresh_processes_specifics(
@@ -133,7 +167,7 @@ pub fn run(labels: &[String]) -> CloseResult {
             Some((pid.as_u32(), name, exe, same_user, eligible, protected))
         })
         .collect();
-    let plan = plan(
+    let plan = plan_with_policy(
         rows.iter().map(
             |(pid, name, exe, same_user, eligible, protected)| Candidate {
                 pid: *pid,
@@ -145,10 +179,11 @@ pub fn run(labels: &[String]) -> CloseResult {
             },
         ),
         labels,
+        blocked,
     );
-    let targets: Vec<(Pid, u64)> = plan
-        .values()
-        .flatten()
+    let unique: std::collections::BTreeSet<u32> = plan.values().flatten().copied().collect();
+    let targets: Vec<(Pid, u64)> = unique
+        .iter()
         .filter_map(|pid| {
             let pid = Pid::from_u32(*pid);
             Some((pid, system.process(pid)?.start_time()))
@@ -362,5 +397,50 @@ mod tests {
         ] {
             assert!(!CLOSEABLE.contains(&category));
         }
+    }
+
+    #[test]
+    fn high_risk_label_closes_only_unsigned_user_folder_programs_behind_protections() {
+        let mut downloaded = exe(Signature::Unsigned, false);
+        downloaded.user_writable = true;
+        let installed = exe(Signature::Unsigned, false);
+        let mut unknown = exe(Signature::Unknown, false);
+        unknown.user_writable = true;
+        let mut protected = cand(4, "service.exe", Some(&downloaded));
+        protected.protected = true;
+        let mut other_user = cand(5, "other.exe", Some(&downloaded));
+        other_user.same_user = false;
+        let result = plan(
+            [
+                cand(1, "cheat.exe", Some(&downloaded)),
+                cand(2, "vendor-helper.exe", Some(&installed)),
+                cand(3, "locked.exe", Some(&unknown)),
+                protected,
+                other_user,
+                cand(6, "chrome.exe", Some(&downloaded)),
+            ],
+            &labels(&[crate::probes::HIGH_RISK_LABEL]),
+        );
+        assert_eq!(result[crate::probes::HIGH_RISK_LABEL], [1]);
+    }
+
+    #[test]
+    fn signed_policy_label_closes_matches_but_never_protected_processes() {
+        let target = exe(Signature::Signed("Cluely Inc.".into()), false);
+        let app = crate::auth::BlockedApp {
+            id: "cluely".into(),
+            category: "ai-assistant".into(),
+            label: "Cluely".into(),
+            names: vec!["cluely".into()],
+            publishers: vec![],
+        };
+        let mut protected = cand(2, "cluely.exe", Some(&target));
+        protected.protected = true;
+        let result = plan_with_policy(
+            [cand(1, "cluely.exe", Some(&target)), protected],
+            &labels(&["Cluely"]),
+            &[app],
+        );
+        assert_eq!(result["Cluely"], [1]);
     }
 }

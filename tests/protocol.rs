@@ -382,8 +382,77 @@ fn unverified_executables_are_counted_but_never_from_unknown_or_self() {
         [
             ("executable:unsigned", "unverified", Some(1)),
             ("executable:user-writable-path", "unverified", Some(1)),
+            ("executable:unsigned-user-folder", "unverified", Some(1)),
         ]
     );
+}
+
+#[test]
+fn high_risk_group_is_only_unsigned_programs_from_user_folders() {
+    use safeagent::signing::{Executable, Signature};
+    let identity = |signature, user_writable| Executable {
+        signature,
+        company: None,
+        original_filename: None,
+        product_name: None,
+        user_writable,
+        is_self: false,
+    };
+    let downloaded = identity(Signature::Unsigned, true);
+    let installed_unsigned = identity(Signature::Unsigned, false);
+    let signed_download = identity(Signature::Signed("Vendor".into()), true);
+    let unreadable = identity(Signature::Unknown, true);
+    let findings = probes::group_eligible([
+        ("cheat.exe", Some(&downloaded), true),
+        ("vendor-helper.exe", Some(&installed_unsigned), true),
+        ("setup.exe", Some(&signed_download), true),
+        ("locked.exe", Some(&unreadable), true),
+        ("background.exe", Some(&downloaded), false),
+    ]);
+    let high = findings
+        .iter()
+        .find(|f| f.id == probes::HIGH_RISK_ID)
+        .expect("high-risk finding");
+    assert_eq!(high.process_count, Some(1));
+    assert_eq!(high.display_names, ["cheat.exe"]);
+    assert_eq!(high.category, "unverified");
+}
+
+#[test]
+fn signed_policy_blocks_extra_apps_by_name_or_publisher_like_the_catalog() {
+    use safeagent::auth::BlockedApp;
+    use safeagent::signing::{Executable, Signature};
+    let app = |names: &[&str], publishers: &[&str]| BlockedApp {
+        id: "cluely".into(),
+        category: "ai-assistant".into(),
+        label: "Cluely".into(),
+        names: names.iter().map(|s| s.to_string()).collect(),
+        publishers: publishers.iter().map(|s| s.to_string()).collect(),
+    };
+    let renamed = Executable {
+        signature: Signature::Signed("Cluely Inc.".into()),
+        company: None,
+        original_filename: Some("Cluely.exe".into()),
+        product_name: None,
+        user_writable: false,
+        is_self: false,
+    };
+    let by_name = probes::policy_findings(
+        &[app(&["cluely"], &[])],
+        [("notes.exe", Some(&renamed), true)],
+    );
+    assert_eq!(by_name[0].id, "policy:cluely");
+    assert_eq!(by_name[0].category, "ai-assistant");
+    let by_publisher = probes::policy_findings(
+        &[app(&[], &["cluely inc."])],
+        [("x.exe", Some(&renamed), true)],
+    );
+    assert_eq!(by_publisher.len(), 1);
+    let ineligible = probes::policy_findings(
+        &[app(&["cluely"], &[])],
+        [("cluely.exe", Some(&renamed), false)],
+    );
+    assert!(ineligible.is_empty());
 }
 
 #[test]

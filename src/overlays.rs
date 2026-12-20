@@ -37,6 +37,44 @@ const MAC_SYSTEM_OWNERS: [&str; 9] = [
     "Wallpaper",
 ];
 
+/// Who drew a window. Allowed owners are the same on every OS: the operating system's own UI and
+/// genuine Google Chrome, whose screen-sharing bar and Meet picture-in-picture windows the
+/// assessment itself needs. Chrome's contents stay visible to Layer 1 screen capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    System,
+    Chrome,
+    Other(String),
+    Unknown,
+}
+
+impl Owner {
+    fn allowed(&self) -> bool {
+        matches!(self, Owner::System | Owner::Chrome)
+    }
+
+    /// One rule for every OS. `image` is the owning process's executable path and `executable`
+    /// its verified identity. A missing identity is Unknown, never allowed.
+    pub fn classify(
+        image: Option<&str>,
+        executable: Option<&crate::signing::Executable>,
+        display_name: &str,
+    ) -> Self {
+        let (Some(image), Some(executable)) = (image, executable) else {
+            return Owner::Unknown;
+        };
+        if crate::attestation::is_chrome(image, executable) {
+            return Owner::Chrome;
+        }
+        if crate::probes::os_location(std::path::Path::new(image))
+            && matches!(executable.signature, crate::signing::Signature::Signed(_))
+        {
+            return Owner::System;
+        }
+        Owner::Other(display_name.to_owned())
+    }
+}
+
 impl Observations {
     pub fn new(capture_permission: bool) -> Self {
         Self {
@@ -83,6 +121,32 @@ impl Observations {
             Some(0) => self.restricted += 1,
             Some(1 | 2) => {}
             _ => self.incomplete = true,
+        }
+    }
+
+    /// Like `windows_window`, but allowed owners are scanned without counting as overlays and
+    /// other owners are named in the finding (display name only, never a path or title).
+    pub fn windows_owned_window(
+        &mut self,
+        owner: &Owner,
+        visible: bool,
+        style: Option<u32>,
+        affinity: Option<u32>,
+    ) {
+        if visible && owner.allowed() {
+            self.scanned += 1;
+            return;
+        }
+        let (elevated, restricted, no_activate) =
+            (self.elevated, self.restricted, self.no_activate);
+        self.windows_window(visible, style, affinity);
+        if let Owner::Other(name) = owner {
+            if self.elevated > elevated || self.no_activate > no_activate {
+                crate::probes::add_display_name(&mut self.elevated_owners, name);
+            }
+            if self.restricted > restricted {
+                crate::probes::add_display_name(&mut self.restricted_owners, name);
+            }
         }
     }
 
@@ -183,6 +247,7 @@ pub fn scan() -> Result<Observations, &'static str> {
         static kCGWindowLayer: Ref;
         static kCGWindowSharingState: Ref;
         static kCGWindowOwnerName: Ref;
+        static kCGWindowOwnerPID: Ref;
         fn CGPreflightScreenCaptureAccess() -> bool;
     }
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -239,15 +304,34 @@ pub fn scan() -> Result<Observations, &'static str> {
     }
     // Preflight only; never CGRequestScreenCaptureAccess, which would prompt.
     let mut observations = Observations::new(unsafe { CGPreflightScreenCaptureAccess() });
+    let mut identifier = crate::signing::Identifier::default();
+    let mut chrome_pids = std::collections::HashMap::<u32, bool>::new();
     for index in 0..unsafe { CFArrayGetCount(list) } {
         let dictionary = unsafe { CFArrayGetValueAtIndex(list, index) };
         if dictionary.is_null() || unsafe { CFGetTypeID(dictionary) != CFDictionaryGetTypeID() } {
             observations.incomplete = true;
             continue;
         }
-        let owner = unsafe { owner(dictionary) };
+        let name = unsafe { owner(dictionary) };
+        let pid = unsafe { number(dictionary, kCGWindowOwnerPID) }
+            .and_then(|pid| u32::try_from(pid).ok());
+        // Same rule as Windows: genuine (Team-ID-verified) Chrome is allowed; system UI by name.
+        let chrome = pid.is_some_and(|pid| {
+            *chrome_pids.entry(pid).or_insert_with(|| {
+                let image = crate::signing::image_path(pid);
+                let executable = identifier.identify(pid);
+                matches!(
+                    Owner::classify(image.as_deref(), executable.as_deref(), ""),
+                    Owner::Chrome
+                )
+            })
+        });
+        if chrome {
+            observations.scanned += 1;
+            continue;
+        }
         observations.mac_owned_window(
-            owner.as_deref(),
+            name.as_deref(),
             unsafe { number(dictionary, kCGWindowLayer) },
             unsafe { number(dictionary, kCGWindowSharingState) },
         );
@@ -270,6 +354,7 @@ pub fn scan() -> Result<Observations, &'static str> {
         fn IsWindowVisible(window: *mut c_void) -> i32;
         fn GetWindowLongW(window: *mut c_void, index: i32) -> i32;
         fn GetWindowDisplayAffinity(window: *mut c_void, affinity: *mut u32) -> i32;
+        fn GetWindowThreadProcessId(window: *mut c_void, pid: *mut u32) -> u32;
     }
     #[link(name = "kernel32")]
     extern "system" {
@@ -280,6 +365,9 @@ pub fn scan() -> Result<Observations, &'static str> {
         if unsafe { IsWindowVisible(window) } == 0 {
             return 1;
         }
+        let context = unsafe { &mut *(data as *mut Context) };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(window, &mut pid) };
         unsafe {
             SetLastError(0);
         }
@@ -296,15 +384,42 @@ pub fn scan() -> Result<Observations, &'static str> {
         } else {
             None
         };
-        unsafe { &mut *(data as *mut Observations) }.windows_window(true, style, affinity);
+        let owner = context
+            .owners
+            .entry(pid)
+            .or_insert_with(|| {
+                let image = crate::signing::image_path(pid);
+                let executable = (pid != 0)
+                    .then(|| context.identifier.identify(pid))
+                    .flatten();
+                let name = image
+                    .as_deref()
+                    .and_then(|path| path.rsplit(['\\', '/']).next())
+                    .unwrap_or("unknown")
+                    .to_owned();
+                Owner::classify(image.as_deref(), executable.as_deref(), &name)
+            })
+            .clone();
+        context
+            .observations
+            .windows_owned_window(&owner, true, style, affinity);
         1
     }
-    let mut observations = Observations::default();
+    struct Context {
+        observations: Observations,
+        identifier: crate::signing::Identifier,
+        owners: std::collections::HashMap<u32, Owner>,
+    }
+    let mut context = Context {
+        observations: Observations::default(),
+        identifier: crate::signing::Identifier::default(),
+        owners: std::collections::HashMap::new(),
+    };
     // EnumWindows invokes callbacks synchronously; the context outlives the call.
-    let result = unsafe { EnumWindows(observe, (&mut observations as *mut Observations) as isize) };
+    let result = unsafe { EnumWindows(observe, (&mut context as *mut Context) as isize) };
     if result == 0 {
         Err("Windows top-level window enumeration failed; desktop/session access may be unavailable.")
     } else {
-        Ok(observations)
+        Ok(context.observations)
     }
 }

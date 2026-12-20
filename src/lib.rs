@@ -34,6 +34,9 @@ struct Request {
     challenge: String,
     #[serde(default)]
     authorization: Option<Authorization>,
+    /// Optional server-signed extra blocklist; sent only after `hello` advertised policySupport.
+    #[serde(default)]
+    policy: Option<Authorization>,
 }
 
 #[derive(Debug, Serialize)]
@@ -62,6 +65,11 @@ pub struct Reply {
     pub preflight_support: Option<PreflightSupport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub close_support: Option<PreflightSupport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_support: Option<PreflightSupport>,
+    /// Version of the signed policy applied to this observation, so it can be audited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,6 +114,8 @@ fn base_reply() -> Reply {
         session_id: None,
         preflight_support: None,
         close_support: None,
+        policy_support: None,
+        policy_version: None,
         purpose: None,
         preflight_id: None,
         assessment_slug: None,
@@ -318,7 +328,7 @@ impl Connection {
     fn handle_with_probe(
         &mut self,
         bytes: &[u8],
-        scan: impl FnOnce() -> (Capabilities, Vec<Finding>),
+        scan: impl FnOnce(&[auth::BlockedApp]) -> (Capabilities, Vec<Finding>),
     ) -> Reply {
         self.handle_with_clock(bytes, scan, || (timestamp(), Instant::now()))
     }
@@ -326,7 +336,7 @@ impl Connection {
     fn handle_with_clock(
         &mut self,
         bytes: &[u8],
-        scan: impl FnOnce() -> (Capabilities, Vec<Finding>),
+        scan: impl FnOnce(&[auth::BlockedApp]) -> (Capabilities, Vec<Finding>),
         mut clock: impl FnMut() -> (u64, Instant),
     ) -> Reply {
         let mut reply = base_reply();
@@ -364,6 +374,8 @@ impl Connection {
                 request.command.as_str(),
                 "authorize" | "preflight" | "close"
             ) && request.authorization.is_some())
+            || (!matches!(request.command.as_str(), "preflight" | "check" | "close")
+                && request.policy.is_some())
         {
             return fail(
                 reply,
@@ -375,8 +387,22 @@ impl Connection {
             Ok(ctx) => ctx,
             Err(code) => return fail(reply, code, "Secure randomness unavailable; reconnect."),
         };
+        // A bad policy fails the request rather than silently scanning without it.
+        let policy = match &request.policy {
+            None => None,
+            Some(auth) => match ctx.policy(auth, clock().0) {
+                Ok(policy) => Some(policy),
+                Err(code) => return fail(reply, code, "The signed policy was rejected."),
+            },
+        };
+        reply.policy_version = policy.as_ref().map(|p| p.policy_version.clone());
+        let blocked = policy.map(|p| p.blocked_apps).unwrap_or_default();
         match request.command.as_str() {
             "hello" => {
+                reply.policy_support = Some(PreflightSupport {
+                    contract_version: 1,
+                    grant_version: 1,
+                });
                 reply.preflight_support = Some(PreflightSupport {
                     contract_version: 1,
                     grant_version: 3,
@@ -436,7 +462,7 @@ impl Connection {
                 reply.purpose = Some(auth::PREFLIGHT_PURPOSE);
                 reply.preflight_id = Some(grant.payload.preflight_id.clone());
                 reply.assessment_slug = Some(grant.payload.assessment_slug.clone());
-                (reply.capabilities, reply.findings) = scan();
+                (reply.capabilities, reply.findings) = scan(&blocked);
                 let (wall, now) = clock();
                 reply.observed_at = wall;
                 if !grant.current(wall, now) {
@@ -479,7 +505,7 @@ impl Connection {
                 reply.purpose = Some(auth::CLOSE_PURPOSE);
                 reply.preflight_id = Some(grant.preflight_id);
                 reply.assessment_slug = Some(grant.assessment_slug);
-                reply.close_result = Some(close_apps(&grant.labels));
+                reply.close_result = Some(close_apps(&grant.labels, &blocked));
                 reply.observed_at = clock().0;
             }
             "check" => {
@@ -499,7 +525,7 @@ impl Connection {
                         "SafeAgent must be launched by Google Chrome.",
                     );
                 }
-                (reply.capabilities, reply.findings) = scan();
+                (reply.capabilities, reply.findings) = scan(&blocked);
                 let (wall, now) = clock();
                 reply.observed_at = wall;
                 // Do not release observations if the grant expired during a probe.
@@ -566,13 +592,13 @@ impl Connection {
 }
 
 #[cfg(not(test))]
-fn close_apps(labels: &[String]) -> close::CloseResult {
-    close::run(labels)
+fn close_apps(labels: &[String], blocked: &[auth::BlockedApp]) -> close::CloseResult {
+    close::run(labels, blocked)
 }
 
 /// Unit tests never signal real processes.
 #[cfg(test)]
-fn close_apps(labels: &[String]) -> close::CloseResult {
+fn close_apps(labels: &[String], _blocked: &[auth::BlockedApp]) -> close::CloseResult {
     close::CloseResult {
         not_found: labels.to_vec(),
         ..Default::default()

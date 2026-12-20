@@ -391,3 +391,41 @@ The signed reply carries `purpose:"assessment-close"`, `preflightId`, `assessmen
 `closeResult:{closed[],stillRunning[],notFound[]}` (labels only; no PIDs or paths); `closeResult` is
 covered by the `kalvium.safeagent.result.v1` signature. Uncloseable labels (unverified, overlay,
 display) and labels with no eligible process are returned in `notFound`.
+
+## 0.3.4 additions (backward compatible)
+
+All additions are optional. Older HIBu and backends keep working unchanged.
+
+**Overlay owners (same rule on every OS).** Each flagged window's owning process is
+identified with the same signer checks as findings. Windows owned by genuine Google
+Chrome (Windows: `Google LLC` + `chrome.exe`; macOS: Team ID `EQHXZ8M8AV`) or by a
+signed image in an OS location are scanned but never flagged; these include Chrome's
+screen-sharing bar and Meet picture-in-picture, which Layer 1 capture requires. Any other
+owner still produces the existing overlay findings, now with the owner's executable name in
+`displayNames`. An owner whose identity cannot be verified is never allowed. Linux overlays
+remain `unsupported`.
+
+**High-risk unsigned programs.** New finding `executable:unsigned-user-folder`
+(category `unverified`, label `Unsigned programs from Downloads, Desktop,
+Documents or Temp`, `processCount`, `displayNames`): unsigned (never `Unknown`) main
+programs running from a user folder. This exact label is accepted by `close`, after the
+existing same-user, protected, browser, self and ancestor checks. The broad
+`executable:unsigned` and `executable:user-writable-path` findings are unchanged and remain
+review signals for server policy.
+
+**Signed policy (extra blocklist).** `hello` now returns
+`policySupport: {contractVersion: 1, grantVersion: 1}`. Only then may HIBu add an optional
+`policy` field (same `{keyId, payload, signature}` envelope, verified with the same key ring)
+to `preflight`, `check` or `close`; on any other command it is `INVALID_REQUEST`. Payload:
+
+```json
+{"v":1,"purpose":"safeagent-policy","audience":"kalvium.safeagent","policyVersion":"...",
+ "issuedAt":0,"expiresAt":0,
+ "blockedApps":[{"id":"...","category":"ai-assistant","label":"...","names":["..."],"publishers":["..."]}]}
+```
+
+A policy can only add apps in closeable categories; it cannot remove built-in entries,
+allow anything or disable checks. Matching uses the catalog rules (basename, original
+filename, product name, signer/company). Matches produce `policy:<id>` findings and are
+closeable by label. A rejected policy fails the request (`INVALID_POLICY`,
+`POLICY_EXPIRED`) instead of scanning without it. The reply echoes `policyVersion` for audit.
