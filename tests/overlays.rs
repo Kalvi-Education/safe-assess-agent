@@ -1,5 +1,5 @@
 use safeagent::{
-    overlays::{apply, Observations},
+    overlays::{apply, Observations, Owner},
     probes::{capabilities, Status},
 };
 
@@ -201,4 +201,56 @@ fn mac_with_capture_permission_flags_genuine_capture_excluded_window() {
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "overlay:sharing-restricted");
     assert_eq!(findings[0].window_count, Some(1));
+}
+
+#[test]
+fn windows_chrome_and_system_overlays_are_allowed_but_other_owners_are_named() {
+    let mut observations = Observations::default();
+    let topmost_layered = Some(0x80008);
+    // Chrome's sharing bar and Meet picture-in-picture; the Windows taskbar.
+    observations.windows_owned_window(&Owner::Chrome, true, topmost_layered, Some(0));
+    observations.windows_owned_window(&Owner::System, true, topmost_layered, Some(0x11));
+    observations.windows_owned_window(
+        &Owner::Other("cluely.exe".into()),
+        true,
+        topmost_layered,
+        Some(0),
+    );
+    observations.windows_owned_window(&Owner::Other("ghost.exe".into()), true, Some(0), Some(0x11));
+    observations.windows_owned_window(&Owner::Unknown, true, topmost_layered, Some(0));
+    let mut caps = capabilities();
+    let mut findings = Vec::new();
+    apply(Ok(observations), &mut caps.overlays, &mut findings);
+    assert_eq!(caps.overlays.status, Status::Available);
+    let find = |id: &str| findings.iter().find(|f| f.id == id).unwrap();
+    assert_eq!(find("overlay:elevated-window").window_count, Some(2));
+    assert_eq!(
+        find("overlay:elevated-window").display_names,
+        ["cluely.exe"]
+    );
+    assert_eq!(find("overlay:sharing-restricted").window_count, Some(1));
+    assert_eq!(
+        find("overlay:sharing-restricted").display_names,
+        ["ghost.exe"]
+    );
+}
+
+#[test]
+fn only_a_verified_identity_can_be_chrome_or_system() {
+    use safeagent::signing::{Executable, Signature};
+    let unsigned = Executable {
+        signature: Signature::Unsigned,
+        company: None,
+        original_filename: None,
+        product_name: None,
+        user_writable: true,
+        is_self: false,
+    };
+    // A renamed unsigned copy named like Chrome is still another program.
+    assert_eq!(
+        Owner::classify(Some("chrome.exe"), Some(&unsigned), "chrome.exe"),
+        Owner::Other("chrome.exe".into())
+    );
+    assert_eq!(Owner::classify(Some("x"), None, "x"), Owner::Unknown);
+    assert_eq!(Owner::classify(None, Some(&unsigned), "x"), Owner::Unknown);
 }

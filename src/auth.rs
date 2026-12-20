@@ -54,6 +54,35 @@ pub struct PreflightPayload {
     pub expires_at: u64,
 }
 
+pub const POLICY_PURPOSE: &str = "safeagent-policy";
+pub const MAX_POLICY_APPS: usize = 200;
+
+/// Server-signed extra blocklist. It can only add blocked apps; it never removes built-in
+/// entries or disables a check, so a configuration mistake cannot weaken enforcement.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PolicyPayload {
+    pub v: u32,
+    pub purpose: String,
+    pub audience: String,
+    pub policy_version: String,
+    pub issued_at: u64,
+    pub expires_at: u64,
+    pub blocked_apps: Vec<BlockedApp>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BlockedApp {
+    pub id: String,
+    pub category: String,
+    pub label: String,
+    #[serde(default)]
+    pub names: Vec<String>,
+    #[serde(default)]
+    pub publishers: Vec<String>,
+}
+
 pub const CLOSE_PURPOSE: &str = "assessment-close";
 
 #[derive(Debug, Deserialize)]
@@ -322,6 +351,39 @@ impl AuthContext {
         Ok(payload)
     }
 
+    /// Verifies a signed policy with the same key ring as grants. Not one-shot: it carries no
+    /// authority to observe, only extra names to look for during an authorized observation.
+    pub fn policy(&self, auth: &Authorization, wall: u64) -> Result<PolicyPayload, &'static str> {
+        let bytes = self.verify(auth)?;
+        let policy: PolicyPayload = serde_json::from_slice(&bytes).map_err(|_| "INVALID_POLICY")?;
+        let text = |value: &str, max: usize| (1..=max).contains(&value.chars().count());
+        if policy.v != 1
+            || policy.purpose != POLICY_PURPOSE
+            || policy.audience != AUDIENCE
+            || !text(&policy.policy_version, 64)
+            || policy.blocked_apps.len() > MAX_POLICY_APPS
+            || !policy.blocked_apps.iter().all(|app| {
+                text(&app.id, 64)
+                    && text(&app.label, 64)
+                    && crate::close::CLOSEABLE.contains(&app.category.as_str())
+                    && !(app.names.is_empty() && app.publishers.is_empty())
+                    && app.names.len() <= 16
+                    && app.publishers.len() <= 8
+                    && app
+                        .names
+                        .iter()
+                        .chain(&app.publishers)
+                        .all(|v| text(v, 128))
+            })
+        {
+            return Err("INVALID_POLICY");
+        }
+        if policy.issued_at > wall.saturating_add(CLOCK_SKEW_MS) || policy.expires_at <= wall {
+            return Err("POLICY_EXPIRED");
+        }
+        Ok(policy)
+    }
+
     pub fn authorized(&self, wall: u64, now: Instant) -> Option<&Payload> {
         self.grant
             .as_ref()
@@ -470,7 +532,7 @@ mod tests {
         request["command"] = json!("close");
         let bytes = serde_json::to_vec(&request).unwrap();
         let reply =
-            connection.handle_with_clock(&bytes, || panic!("close scanned"), || (1000, now));
+            connection.handle_with_clock(&bytes, |_| panic!("close scanned"), || (1000, now));
         assert!(reply.ok, "{:?}", reply.error);
         assert_eq!(reply.purpose, Some(CLOSE_PURPOSE));
         assert_eq!(
@@ -495,7 +557,7 @@ mod tests {
             request["command"] = json!(command);
             let reply = connection.handle_with_clock(
                 &serde_json::to_vec(&request).unwrap(),
-                || panic!("reused"),
+                |_| panic!("reused"),
                 || (1000, now),
             );
             assert_eq!(reply.error.unwrap().code, "CHALLENGE_REUSED");
@@ -513,7 +575,7 @@ mod tests {
         let request = serde_json::to_vec(&preflight_request(&key, &payload)).unwrap();
         let reply = connection.handle_with_clock(
             &request,
-            || panic!("untrusted parent scanned"),
+            |_| panic!("untrusted parent scanned"),
             || (1000, now),
         );
         assert_eq!(reply.error.as_ref().unwrap().code, "UNTRUSTED_PARENT");
@@ -526,7 +588,7 @@ mod tests {
         connection.attest = crate::tests_support::trusted();
         let reply = connection.handle_with_clock(
             &request,
-            || (crate::probes::capabilities(), vec![]),
+            |_| (crate::probes::capabilities(), vec![]),
             || (1000, now),
         );
         assert_eq!(reply.error.as_ref().map(|e| e.code), None);
@@ -544,7 +606,7 @@ mod tests {
             "authorization":sign(&key, &serde_json::to_vec(&payload).unwrap())});
         let reply = connection.handle_with_clock(
             &serde_json::to_vec(&request).unwrap(),
-            || panic!("scanned"),
+            |_| panic!("scanned"),
             || (1000, Instant::now()),
         );
         assert_eq!(reply.error.as_ref().unwrap().code, "UNTRUSTED_PARENT");
@@ -563,7 +625,7 @@ mod tests {
         let request = serde_json::to_vec(&preflight_request(&key, &payload)).unwrap();
         let reply = connection.handle_with_clock(
             &request,
-            || {
+            |_| {
                 let mut caps = crate::probes::capabilities();
                 for cap in [&mut caps.processes, &mut caps.displays, &mut caps.overlays] {
                     cap.status = crate::probes::Status::Available;
@@ -617,7 +679,7 @@ mod tests {
         let request = serde_json::to_vec(&preflight_request(&key, &payload)).unwrap();
         let reply = connection.handle_with_clock(
             &request,
-            || {
+            |_| {
                 let mut caps = crate::probes::capabilities();
                 caps.displays.status = crate::probes::Status::Error;
                 (caps, vec![])
@@ -649,7 +711,7 @@ mod tests {
             let request = serde_json::to_vec(&preflight_request(&key, &payload)).unwrap();
             let reply = connection.handle_with_clock(
                 &request,
-                || (crate::probes::capabilities(), vec![]),
+                |_| (crate::probes::capabilities(), vec![]),
                 || (1000, Instant::now()),
             );
             let bytes = URL_SAFE_NO_PAD
@@ -680,7 +742,7 @@ mod tests {
             connection
                 .handle_with_clock(
                     &serde_json::to_vec(&authorize).unwrap(),
-                    || panic!("scanned"),
+                    |_| panic!("scanned"),
                     || (1000, now)
                 )
                 .ok
@@ -692,7 +754,7 @@ mod tests {
         let signed_at = |connection: &mut crate::Connection, wall: u64| {
             let reply = connection.handle_with_clock(
                 &check,
-                || (crate::probes::capabilities(), vec![]),
+                |_| (crate::probes::capabilities(), vec![]),
                 || (wall, now),
             );
             let bytes = URL_SAFE_NO_PAD
@@ -723,7 +785,7 @@ mod tests {
         let request = serde_json::to_vec(&preflight_request(&key, &payload)).unwrap();
         let reply = connection.handle_with_clock(
             &request,
-            || (crate::probes::capabilities(), vec![]),
+            |_| (crate::probes::capabilities(), vec![]),
             || (1000, Instant::now()),
         );
         assert!(reply.signed_result.is_none() && reply.result_signature.is_none());
@@ -744,7 +806,7 @@ mod tests {
             "requestId":"12345678-1234-4234-8234-123456789abc",
             "challenge":"correlation-only","command":"hello"}))
         .unwrap();
-        let reply = connection.handle_with_probe(&request, || panic!("hello scanned"));
+        let reply = connection.handle_with_probe(&request, |_| panic!("hello scanned"));
         assert!(
             reply.ok,
             "hello stays metadata-only even with an untrusted parent"
@@ -766,7 +828,7 @@ mod tests {
             let mut request = preflight_request(&key, &payload);
             let reply = connection.handle_with_clock(
                 &serde_json::to_vec(&request).unwrap(),
-                || {
+                |_| {
                     let mut caps = crate::probes::capabilities();
                     if failed {
                         caps.displays.status = crate::probes::Status::Error;
@@ -794,7 +856,7 @@ mod tests {
                 }
                 let reply = connection.handle_with_clock(
                     &serde_json::to_vec(&request).unwrap(),
-                    || panic!("reused preflight scanned"),
+                    |_| panic!("reused preflight scanned"),
                     || (1000, now),
                 );
                 assert_eq!(
@@ -944,7 +1006,7 @@ mod tests {
             let mut times = [(issued, now), end].into_iter();
             let reply = connection.handle_with_clock(
                 &bytes,
-                || {
+                |_| {
                     (
                         crate::probes::capabilities(),
                         crate::probes::group_applications(["Discord.exe"]),
@@ -960,7 +1022,7 @@ mod tests {
                 connection
                     .handle_with_clock(
                         &bytes,
-                        || panic!("expired preflight rescanned"),
+                        |_| panic!("expired preflight rescanned"),
                         || (1000, now)
                     )
                     .error
@@ -1168,7 +1230,7 @@ mod tests {
                 "requestId":"12345678-1234-4234-8234-123456789abc",
                 "challenge":"correlation-only","command":"hello"}))
             .unwrap();
-            let reply = connection.handle_with_probe(&request, || panic!("hello scanned"));
+            let reply = connection.handle_with_probe(&request, |_| panic!("hello scanned"));
             assert!(reply.ok);
             assert_eq!(reply.auth_readiness, Some("AUTH_CONFIG_INVALID"));
             assert!(reply.findings.is_empty());
@@ -1204,7 +1266,7 @@ mod tests {
             let mut times = [(1000, now), expired].into_iter();
             let reply = connection.handle_with_clock(
                 &request,
-                || {
+                |_| {
                     let findings = crate::probes::group_applications(["Discord.exe"]);
                     assert!(!findings.is_empty());
                     (crate::probes::capabilities(), findings)
@@ -1218,7 +1280,7 @@ mod tests {
             assert!(reply.expires_at.is_none());
             let reply = connection.handle_with_clock(
                 &request,
-                || panic!("expired grant scanned"),
+                |_| panic!("expired grant scanned"),
                 || expired,
             );
             assert_eq!(reply.error.unwrap().code, "UNAUTHORIZED");
@@ -1252,7 +1314,7 @@ mod tests {
             let mut times = [(1000, now), (1001, now), expired].into_iter();
             let reply = connection.handle_with_clock(
                 &request,
-                || {
+                |_| {
                     let mut capabilities = crate::probes::capabilities();
                     capabilities.processes.status = crate::probes::Status::Available;
                     capabilities.displays.status = crate::probes::Status::Available;
@@ -1305,7 +1367,7 @@ mod tests {
                 other
                     .handle_with_clock(
                         &request,
-                        || panic!("isolated connection scanned"),
+                        |_| panic!("isolated connection scanned"),
                         || (1000, now)
                     )
                     .error
@@ -1321,7 +1383,7 @@ mod tests {
                 first
                     .handle_with_clock(
                         &request,
-                        || (crate::probes::capabilities(), vec![]),
+                        |_| (crate::probes::capabilities(), vec![]),
                         || (1000, now)
                     )
                     .ok
@@ -1357,7 +1419,7 @@ mod tests {
         let now = Instant::now();
         for _ in 0..2 {
             let reply =
-                connection.handle_with_clock(&request, || panic!("hello scanned"), || (1000, now));
+                connection.handle_with_clock(&request, |_| panic!("hello scanned"), || (1000, now));
             assert_eq!(
                 reply.agent_instance_id.as_deref(),
                 payload["agentInstanceId"].as_str()
@@ -1396,7 +1458,7 @@ mod tests {
         let grant_deadline = ctx.grant.as_ref().unwrap().1;
         let reply = connection.handle_with_clock(
             &request,
-            || panic!("authorized hello scanned"),
+            |_| panic!("authorized hello scanned"),
             || (1001, now),
         );
         assert_eq!(reply.auth_state.as_deref(), Some("authorized"));
@@ -1417,7 +1479,7 @@ mod tests {
             attest: crate::tests_support::trusted(),
         };
         let mut request = json!({"protocolVersion":2,"requestId":"12345678-1234-4234-8234-123456789abc","challenge":"correlation-only","command":"check"});
-        let reply = connection.handle_with_probe(&serde_json::to_vec(&request).unwrap(), || {
+        let reply = connection.handle_with_probe(&serde_json::to_vec(&request).unwrap(), |_| {
             panic!("unauthorized probe")
         });
         assert_eq!(reply.error.unwrap().code, "UNAUTHORIZED");
@@ -1431,12 +1493,97 @@ mod tests {
         );
         request["command"] = json!("check");
         request.as_object_mut().unwrap().remove("authorization");
-        let reply = connection.handle_with_probe(&serde_json::to_vec(&request).unwrap(), || {
+        let reply = connection.handle_with_probe(&serde_json::to_vec(&request).unwrap(), |_| {
             (crate::probes::capabilities(), vec![])
         });
         assert!(reply.ok);
         assert_eq!(reply.auth_state.as_deref(), Some("authorized"));
         assert_eq!(reply.session_id.as_deref(), payload["sessionId"].as_str());
         assert!(!crate::check().ok);
+    }
+
+    fn policy_payload() -> Value {
+        json!({"v":1,"purpose":POLICY_PURPOSE,"audience":AUDIENCE,"policyVersion":"2026-12-21.1",
+            "issuedAt":1000,"expiresAt":901000,
+            "blockedApps":[{"id":"cluely","category":"ai-assistant","label":"Cluely","names":["cluely"]}]})
+    }
+
+    #[test]
+    fn signed_policy_is_accepted_and_carries_its_version() {
+        let (ctx, key, _) = fixture();
+        let policy = ctx
+            .policy(
+                &sign(&key, &serde_json::to_vec(&policy_payload()).unwrap()),
+                2000,
+            )
+            .unwrap();
+        assert_eq!(policy.policy_version, "2026-12-21.1");
+        assert_eq!(policy.blocked_apps[0].label, "Cluely");
+    }
+
+    #[test]
+    fn policy_rejects_tampering_bad_shape_unsafe_categories_and_expiry() {
+        let (ctx, key, _) = fixture();
+        let other = SigningKey::from_bytes(&[7u8; 32]);
+        let bytes = serde_json::to_vec(&policy_payload()).unwrap();
+        assert_eq!(
+            ctx.policy(&sign(&other, &bytes), 2000).unwrap_err(),
+            "INVALID_SIGNATURE"
+        );
+        let mut tampered = sign(&key, &bytes);
+        tampered.payload = URL_SAFE_NO_PAD.encode(br#"{"v":1}"#);
+        assert_eq!(
+            ctx.policy(&tampered, 2000).unwrap_err(),
+            "INVALID_SIGNATURE"
+        );
+        let check = |mutate: &dyn Fn(&mut Value)| {
+            let mut payload = policy_payload();
+            mutate(&mut payload);
+            ctx.policy(&sign(&key, &serde_json::to_vec(&payload).unwrap()), 2000)
+                .unwrap_err()
+        };
+        // A policy can only add blockable apps; it cannot reuse other purposes or grant scope.
+        assert_eq!(
+            check(&|p| p["purpose"] = json!(PREFLIGHT_PURPOSE)),
+            "INVALID_POLICY"
+        );
+        assert_eq!(
+            check(&|p| p["blockedApps"][0]["category"] = json!("overlay")),
+            "INVALID_POLICY"
+        );
+        assert_eq!(
+            check(&|p| p["blockedApps"][0]["names"] = json!([])),
+            "INVALID_POLICY"
+        );
+        assert_eq!(check(&|p| p["allow"] = json!(true)), "INVALID_POLICY");
+        assert_eq!(check(&|p| p["expiresAt"] = json!(1500)), "POLICY_EXPIRED");
+    }
+
+    #[test]
+    fn hello_advertises_policy_and_policy_is_rejected_on_other_commands() {
+        let (ctx, key, _) = fixture();
+        let mut connection = crate::Connection {
+            auth: Ok(ctx),
+            attest: crate::tests_support::trusted(),
+        };
+        let challenge = "c".repeat(32);
+        let hello = json!({"protocolVersion":2,"requestId":"12345678-1234-4234-8234-123456789abc",
+            "command":"hello","challenge":challenge});
+        let reply = connection.handle_with_clock(
+            &serde_json::to_vec(&hello).unwrap(),
+            |_| panic!("hello scanned"),
+            || (2000, Instant::now()),
+        );
+        assert!(reply.policy_support.is_some());
+        let policy = sign(&key, &serde_json::to_vec(&policy_payload()).unwrap());
+        let mut close = hello.clone();
+        close["command"] = json!("close");
+        close["policy"] = serde_json::to_value(&policy).unwrap();
+        let reply = connection.handle_with_clock(
+            &serde_json::to_vec(&close).unwrap(),
+            |_| panic!("close scanned"),
+            || (2000, Instant::now()),
+        );
+        assert_eq!(reply.error.unwrap().code, "INVALID_REQUEST");
     }
 }

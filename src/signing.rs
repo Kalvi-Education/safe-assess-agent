@@ -56,7 +56,7 @@ pub fn user_writable(path: &str, profile: Option<&str>, temp: Option<&str>) -> b
 }
 
 #[cfg(target_os = "windows")]
-pub use windows_impl::Identifier;
+pub use windows_impl::{image_path, Identifier};
 
 #[cfg(target_os = "macos")]
 pub use macos_impl::Identifier;
@@ -433,7 +433,7 @@ mod windows_impl {
         }
     }
 
-    fn image_path(pid: u32) -> Option<String> {
+    pub fn image_path(pid: u32) -> Option<String> {
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
         let mut buffer = [0u16; 1024];
         let mut length = buffer.len() as u32;
@@ -609,6 +609,12 @@ mod macos_impl {
         self_path: Option<Vec<u8>>,
     }
 
+    pub fn image_path(pid: u32) -> Option<String> {
+        let mut buffer = [0u8; 4096];
+        let length = unsafe { proc_pidpath(pid as i32, buffer.as_mut_ptr().cast(), 4096) };
+        (length > 0).then(|| String::from_utf8_lossy(&buffer[..length as usize]).into_owned())
+    }
+
     impl Identifier {
         pub fn identify(&mut self, pid: u32) -> Option<Rc<Executable>> {
             let mut buffer = [0u8; 4096];
@@ -712,4 +718,4 @@ mod macos_impl {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos_impl::{satisfies_team, user_writable_mac};
+pub use macos_impl::{image_path, satisfies_team, user_writable_mac};
