@@ -388,6 +388,88 @@ fn unverified_executables_are_counted_but_never_from_unknown_or_self() {
 }
 
 #[test]
+fn user_folder_names_include_signed_and_background_apps_without_changing_counts() {
+    use safeagent::signing::{Executable, Signature};
+    let downloaded = Executable {
+        signature: Signature::Signed("Vendor".into()),
+        company: None,
+        original_filename: None,
+        product_name: None,
+        user_writable: true,
+        is_self: false,
+    };
+    let helper = Executable {
+        signature: Signature::Unknown,
+        ..downloaded.clone()
+    };
+    let installed = Executable {
+        user_writable: false,
+        ..downloaded.clone()
+    };
+    let agent = Executable {
+        is_self: true,
+        ..downloaded.clone()
+    };
+    let findings = probes::group_eligible([
+        ("ExampleApp", Some(&downloaded), true),
+        ("ExampleHelper", Some(&helper), false),
+        ("ExampleApp", Some(&downloaded), true),
+        ("InstalledApp", Some(&installed), true),
+        ("safeagent", Some(&agent), true),
+    ]);
+    let folder = findings
+        .iter()
+        .find(|f| f.id == "executable:user-writable-path")
+        .expect("user-folder finding");
+    assert_eq!(folder.process_count, Some(3));
+    assert_eq!(folder.display_names, ["ExampleApp", "ExampleHelper"]);
+    assert_eq!(folder.category, "unverified");
+}
+
+#[test]
+fn user_folder_names_are_bounded_and_missing_names_do_not_remove_the_finding() {
+    use safeagent::signing::{Executable, Signature};
+    let executable = Executable {
+        signature: Signature::Signed("Vendor".into()),
+        company: None,
+        original_filename: None,
+        product_name: None,
+        user_writable: true,
+        is_self: false,
+    };
+    let names = [
+        "/Users/student/Documents/private",
+        r"C:\Users\student\private.exe",
+        "AppOne",
+        " AppOne ",
+        "AppTwo",
+        "AppThree",
+        "AppFour",
+        "AppFive",
+        "AppSix",
+    ];
+    let findings = probes::group_processes(names.map(|name| (name, Some(&executable))));
+    let folder = findings
+        .iter()
+        .find(|f| f.id == "executable:user-writable-path")
+        .expect("user-folder finding");
+    assert_eq!(folder.process_count, Some(names.len()));
+    assert_eq!(
+        folder.display_names,
+        ["AppOne", "AppTwo", "AppThree", "AppFour", "AppFive"]
+    );
+    let serialized = serde_json::to_string(folder).expect("serializable finding");
+    assert!(!serialized.contains("private"));
+    let unnamed = probes::group_processes([(names[0], Some(&executable))]);
+    let folder = unnamed
+        .iter()
+        .find(|f| f.id == "executable:user-writable-path")
+        .expect("names must not determine whether a finding is emitted");
+    assert_eq!(folder.process_count, Some(1));
+    assert!(folder.display_names.is_empty());
+}
+
+#[test]
 fn high_risk_group_is_only_unsigned_programs_from_user_folders() {
     use safeagent::signing::{Executable, Signature};
     let identity = |signature, user_writable| Executable {

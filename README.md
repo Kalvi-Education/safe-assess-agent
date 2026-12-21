@@ -12,7 +12,14 @@ not become clean scans or automatic penalties.
 
 ## Current scope
 
-- Version **0.2.x** (patch bumped per published build), wire protocol **2**. 0.2.2 adds signer/version-info matching, remote-session/service, VM and unverified-executable findings. 0.2.5 adds signed results (OS-held P-256 device key), self-reported build hash/signer and a Chrome parent check; see protocol.md "Result attestation". A valid signature proves which install produced a result, not that the agent is untampered. Monitoring requires a signed v2 grant
+- **0.3.5** corrects macOS overlay owner classification: verified Apple system UI
+  is recognized independently of translated names such as Control Centre. The
+  user-folder finding now includes bounded app-name hints with the same stable ID;
+  HIBu and Student UI must carry those hints into the guidance and close dialog.
+  See [finding guidance](docs/finding-guidance.md) for the cross-repository changes
+  and local verification steps.
+
+- Version **0.3.x** (patch bumped per published build), wire protocol **2**. 0.2.2 adds signer/version-info matching, remote-session/service, VM and unverified-executable findings. 0.2.5 adds signed results (OS-held P-256 device key), self-reported build hash/signer and a Chrome parent check; see protocol.md "Result attestation". A valid signature proves which install produced a result, not that the agent is untampered. Monitoring requires a signed v2 grant
   on the same native port; advisory one-shot preflight uses a separate signed
   v3 grant. Legacy v1 and unauthenticated observations are rejected.
 - `hello` is metadata-only. `ok: true` does not establish readiness;

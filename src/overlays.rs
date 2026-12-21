@@ -1,8 +1,8 @@
 use crate::probes::{Capability, Finding, Status};
 
-pub const LIMITATION: &str = "Visible window metadata only, not proof of assistance or capture exclusion. System UI and legitimate utilities can match; hidden windows, other desktops and inaccessible metadata may be missed. No titles, owners, PIDs or images are returned. macOS sharing state does not establish modern capture behavior. Windows capture affinity and non-activating style are read from window metadata only; hooks and hidden or other-desktop windows are not inspected.";
+pub const LIMITATION: &str = "Visible window metadata only, not proof of assistance or capture exclusion. System UI and legitimate utilities can match; hidden windows, other desktops and inaccessible metadata may be missed. Bounded process-name hints may be shown; window titles, PIDs, executable paths and images are never returned. macOS sharing state does not establish modern capture behavior. Windows capture affinity and non-activating style are read from window metadata only; hooks and hidden or other-desktop windows are not inspected.";
 
-pub const LIMITATION_NO_CAPTURE_PERMISSION: &str = "Visible window metadata only, not proof of assistance. Capture exclusion could not be checked without Screen Recording permission, because macOS then reports other apps' windows as not shareable. System UI and legitimate utilities can match; hidden windows, other desktops and inaccessible metadata may be missed. No titles, owners, PIDs or images are returned.";
+pub const LIMITATION_NO_CAPTURE_PERMISSION: &str = "Visible window metadata only, not proof of assistance. Capture exclusion could not be checked without Screen Recording permission, because macOS then reports other apps' windows as not shareable. System UI and legitimate utilities can match; hidden windows, other desktops and inaccessible metadata may be missed. Bounded process-name hints may be shown; window titles, PIDs, executable paths and images are never returned.";
 
 const WS_EX_TOPMOST: u32 = 0x8;
 const WS_EX_TRANSPARENT: u32 = 0x20;
@@ -23,20 +23,6 @@ pub struct Observations {
     restricted_owners: Vec<String>,
 }
 
-/// macOS system UI owners (menu bar is "Window Server" at layer 24). Owner names only; never
-/// titles, and never returned in findings.
-const MAC_SYSTEM_OWNERS: [&str; 9] = [
-    "Window Server",
-    "Dock",
-    "Control Center",
-    "Notification Center",
-    "SystemUIServer",
-    "Spotlight",
-    "loginwindow",
-    "TextInputMenuAgent",
-    "Wallpaper",
-];
-
 /// Who drew a window. Allowed owners are the same on every OS: the operating system's own UI and
 /// genuine Google Chrome, whose screen-sharing bar and Meet picture-in-picture windows the
 /// assessment itself needs. Chrome's contents stay visible to Layer 1 screen capture.
@@ -54,20 +40,28 @@ impl Owner {
     }
 
     /// One rule for every OS. `image` is the owning process's executable path and `executable`
-    /// its verified identity. A missing identity is Unknown, never allowed.
+    /// its verified identity. Names are display hints only; missing identity is never allowed.
     pub fn classify(
         image: Option<&str>,
         executable: Option<&crate::signing::Executable>,
         display_name: &str,
     ) -> Self {
         let (Some(image), Some(executable)) = (image, executable) else {
-            return Owner::Unknown;
+            return if display_name.trim().is_empty() {
+                Owner::Unknown
+            } else {
+                Owner::Other(display_name.to_owned())
+            };
         };
         if crate::attestation::is_chrome(image, executable) {
             return Owner::Chrome;
         }
         if crate::probes::os_location(std::path::Path::new(image))
-            && matches!(executable.signature, crate::signing::Signature::Signed(_))
+            && if cfg!(target_os = "macos") {
+                crate::probes::apple_platform(Some(executable))
+            } else {
+                matches!(executable.signature, crate::signing::Signature::Signed(_))
+            }
         {
             return Owner::System;
         }
@@ -83,21 +77,17 @@ impl Observations {
         }
     }
 
-    /// Like `mac_window`, but system UI owners are scanned without counting as overlays.
-    pub fn mac_owned_window(
-        &mut self,
-        owner: Option<&str>,
-        layer: Option<i64>,
-        sharing: Option<i64>,
-    ) {
-        if owner.is_some_and(|owner| MAC_SYSTEM_OWNERS.contains(&owner)) {
+    /// Verified system/browser UI is scanned without counting as an overlay. Translated or
+    /// spoofed owner names cannot change the decision; untrusted names remain bounded hints.
+    pub fn mac_owned_window(&mut self, owner: &Owner, layer: Option<i64>, sharing: Option<i64>) {
+        if owner.allowed() {
             self.scanned += 1;
             return;
         }
         let elevated = self.elevated;
         let restricted = self.restricted;
         self.mac_window(layer, sharing);
-        if let Some(owner) = owner {
+        if let Owner::Other(owner) = owner {
             if self.elevated > elevated {
                 crate::probes::add_display_name(&mut self.elevated_owners, owner);
             }
@@ -296,7 +286,8 @@ pub fn scan() -> Result<Observations, &'static str> {
             None
         }
     }
-    // On-screen only. Owner names are read solely to skip system UI; titles are never read.
+    // On-screen only. Names are bounded display hints; executable identity decides exemptions.
+    // Window titles are never read and no screen capture is requested.
     // Metadata retrieval never requests screen capture.
     let list = unsafe { CGWindowListCopyWindowInfo(1, 0) };
     if list.is_null() {
@@ -305,7 +296,7 @@ pub fn scan() -> Result<Observations, &'static str> {
     // Preflight only; never CGRequestScreenCaptureAccess, which would prompt.
     let mut observations = Observations::new(unsafe { CGPreflightScreenCaptureAccess() });
     let mut identifier = crate::signing::Identifier::default();
-    let mut chrome_pids = std::collections::HashMap::<u32, bool>::new();
+    let mut owners = std::collections::HashMap::<u32, Owner>::new();
     for index in 0..unsafe { CFArrayGetCount(list) } {
         let dictionary = unsafe { CFArrayGetValueAtIndex(list, index) };
         if dictionary.is_null() || unsafe { CFGetTypeID(dictionary) != CFDictionaryGetTypeID() } {
@@ -315,23 +306,27 @@ pub fn scan() -> Result<Observations, &'static str> {
         let name = unsafe { owner(dictionary) };
         let pid = unsafe { number(dictionary, kCGWindowOwnerPID) }
             .and_then(|pid| u32::try_from(pid).ok());
-        // Same rule as Windows: genuine (Team-ID-verified) Chrome is allowed; system UI by name.
-        let chrome = pid.is_some_and(|pid| {
-            *chrome_pids.entry(pid).or_insert_with(|| {
-                let image = crate::signing::image_path(pid);
-                let executable = identifier.identify(pid);
-                matches!(
-                    Owner::classify(image.as_deref(), executable.as_deref(), ""),
-                    Owner::Chrome
-                )
-            })
-        });
-        if chrome {
-            observations.scanned += 1;
-            continue;
-        }
+        // One identity lookup per owning process. This also handles localized system UI such as
+        // Control Centre, without trusting a process merely because it uses that display name.
+        let owner = pid.map_or_else(
+            || Owner::classify(None, None, name.as_deref().unwrap_or_default()),
+            |pid| {
+                owners
+                    .entry(pid)
+                    .or_insert_with(|| {
+                        let image = crate::signing::image_path(pid);
+                        let executable = identifier.identify(pid);
+                        Owner::classify(
+                            image.as_deref(),
+                            executable.as_deref(),
+                            name.as_deref().unwrap_or_default(),
+                        )
+                    })
+                    .clone()
+            },
+        );
         observations.mac_owned_window(
-            name.as_deref(),
+            &owner,
             unsafe { number(dictionary, kCGWindowLayer) },
             unsafe { number(dictionary, kCGWindowSharingState) },
         );
