@@ -104,10 +104,10 @@ fn windows_unreadable_affinity_is_incomplete_not_clean() {
 fn mac_system_owners_are_scanned_but_never_flagged() {
     let mut observations = Observations::default();
     // The menu bar on every Mac.
-    observations.mac_owned_window(Some("Window Server"), Some(24), Some(1));
-    observations.mac_owned_window(Some("Dock"), Some(20), Some(1));
-    observations.mac_owned_window(Some("Control Center"), Some(25), Some(0));
-    observations.mac_owned_window(Some("Finder"), Some(0), Some(1));
+    observations.mac_owned_window(&Owner::System, Some(24), Some(1));
+    observations.mac_owned_window(&Owner::System, Some(20), Some(1));
+    observations.mac_owned_window(&Owner::System, Some(25), Some(0));
+    observations.mac_owned_window(&Owner::Other("Finder".into()), Some(0), Some(1));
     let mut caps = capabilities();
     let mut findings = Vec::new();
     apply(Ok(observations), &mut caps.overlays, &mut findings);
@@ -118,9 +118,9 @@ fn mac_system_owners_are_scanned_but_never_flagged() {
 #[test]
 fn mac_non_system_or_unknown_owner_still_flagged() {
     let mut observations = Observations::default();
-    observations.mac_owned_window(Some("Cluely"), Some(3), Some(0));
-    observations.mac_owned_window(None, Some(3), Some(1));
-    observations.mac_owned_window(Some("window server"), Some(24), Some(1));
+    observations.mac_owned_window(&Owner::Other("Cluely".into()), Some(3), Some(0));
+    observations.mac_owned_window(&Owner::Unknown, Some(3), Some(1));
+    observations.mac_owned_window(&Owner::Other("window server".into()), Some(24), Some(1));
     let mut caps = capabilities();
     let mut findings = Vec::new();
     apply(Ok(observations), &mut caps.overlays, &mut findings);
@@ -138,9 +138,9 @@ fn live_mac_snapshot_with_only_menu_bar_elevated_is_clean() {
     let mut observations = Observations::default();
     // Live M4 Pro listing: 13 normal windows plus the menu bar (Window Server, layer 24, sharing 1).
     for _ in 0..13 {
-        observations.mac_owned_window(Some("Finder"), Some(0), Some(1));
+        observations.mac_owned_window(&Owner::Other("Finder".into()), Some(0), Some(1));
     }
-    observations.mac_owned_window(Some("Window Server"), Some(24), Some(1));
+    observations.mac_owned_window(&Owner::System, Some(24), Some(1));
     let mut caps = capabilities();
     let mut findings = Vec::new();
     apply(Ok(observations), &mut caps.overlays, &mut findings);
@@ -151,18 +151,18 @@ fn live_mac_snapshot_with_only_menu_bar_elevated_is_clean() {
 fn live_mac_snapshot_without_permission(observations: &mut Observations) {
     // Same Mac queried without Screen Recording permission: sharing reads 0 for other apps.
     for _ in 0..4 {
-        observations.mac_owned_window(Some("Google Chrome"), Some(0), Some(0));
+        observations.mac_owned_window(&Owner::Chrome, Some(0), Some(0));
     }
-    observations.mac_owned_window(Some("WindowManager"), Some(-2147483624), Some(0));
-    observations.mac_owned_window(Some("Window Server"), Some(-2147483626), Some(0));
-    observations.mac_owned_window(Some("Window Server"), Some(24), Some(1));
+    observations.mac_owned_window(&Owner::System, Some(-2147483624), Some(0));
+    observations.mac_owned_window(&Owner::System, Some(-2147483626), Some(0));
+    observations.mac_owned_window(&Owner::System, Some(24), Some(1));
 }
 
 #[test]
 fn mac_without_capture_permission_never_reports_sharing_restricted() {
     let mut observations = Observations::new(false);
     live_mac_snapshot_without_permission(&mut observations);
-    observations.mac_owned_window(Some("Cluely"), Some(0), None);
+    observations.mac_owned_window(&Owner::Other("Cluely".into()), Some(0), None);
     let mut caps = capabilities();
     let mut findings = Vec::new();
     apply(Ok(observations), &mut caps.overlays, &mut findings);
@@ -177,7 +177,7 @@ fn mac_without_capture_permission_never_reports_sharing_restricted() {
 #[test]
 fn mac_without_capture_permission_still_flags_elevated_windows() {
     let mut observations = Observations::new(false);
-    observations.mac_owned_window(Some("Cluely"), Some(3), Some(0));
+    observations.mac_owned_window(&Owner::Other("Cluely".into()), Some(3), Some(0));
     let mut caps = capabilities();
     let mut findings = Vec::new();
     apply(Ok(observations), &mut caps.overlays, &mut findings);
@@ -189,10 +189,10 @@ fn mac_without_capture_permission_still_flags_elevated_windows() {
 fn mac_with_capture_permission_flags_genuine_capture_excluded_window() {
     let mut observations = Observations::new(true);
     for _ in 0..4 {
-        observations.mac_owned_window(Some("Google Chrome"), Some(0), Some(1));
+        observations.mac_owned_window(&Owner::Chrome, Some(0), Some(1));
     }
-    observations.mac_owned_window(Some("Window Server"), Some(24), Some(1));
-    observations.mac_owned_window(Some("Cluely"), Some(0), Some(0));
+    observations.mac_owned_window(&Owner::System, Some(24), Some(1));
+    observations.mac_owned_window(&Owner::Other("Cluely".into()), Some(0), Some(0));
     let mut caps = capabilities();
     let mut findings = Vec::new();
     apply(Ok(observations), &mut caps.overlays, &mut findings);
@@ -251,6 +251,82 @@ fn only_a_verified_identity_can_be_chrome_or_system() {
         Owner::classify(Some("chrome.exe"), Some(&unsigned), "chrome.exe"),
         Owner::Other("chrome.exe".into())
     );
-    assert_eq!(Owner::classify(Some("x"), None, "x"), Owner::Unknown);
-    assert_eq!(Owner::classify(None, Some(&unsigned), "x"), Owner::Unknown);
+    assert_eq!(
+        Owner::classify(Some("x"), None, "x"),
+        Owner::Other("x".into())
+    );
+    assert_eq!(
+        Owner::classify(None, Some(&unsigned), "x"),
+        Owner::Other("x".into())
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_system_ui_is_identified_by_verified_apple_image_not_localized_name() {
+    use safeagent::signing::{Executable, Signature};
+    let apple = Executable {
+        signature: Signature::Signed("Apple".into()),
+        company: None,
+        original_filename: None,
+        product_name: Some("com.apple.controlcenter".into()),
+        user_writable: false,
+        is_self: false,
+    };
+    let image = "/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter";
+    let mut observations = Observations::new(true);
+    for name in [
+        "Control Center",
+        "Control Centre",
+        "Kontrollzentrum",
+        "Centre de contrôle",
+    ] {
+        let owner = Owner::classify(Some(image), Some(&apple), name);
+        assert_eq!(owner, Owner::System);
+        observations.mac_owned_window(&owner, Some(25), Some(0));
+    }
+    let mut caps = capabilities();
+    let mut findings = Vec::new();
+    apply(Ok(observations), &mut caps.overlays, &mut findings);
+    assert_eq!(caps.overlays.status, Status::Available);
+    assert!(findings.is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_system_names_never_exempt_an_unverified_or_non_system_image() {
+    use safeagent::signing::{Executable, Signature};
+    let image = "/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter";
+    let identity = |signature| Executable {
+        signature,
+        company: None,
+        original_filename: None,
+        product_name: None,
+        user_writable: false,
+        is_self: false,
+    };
+    let mut observations = Observations::new(false);
+    for signature in [
+        Signature::Unknown,
+        Signature::Unsigned,
+        Signature::Signed("Vendor".into()),
+    ] {
+        let owner = Owner::classify(Some(image), Some(&identity(signature)), "Control Centre");
+        assert_eq!(owner, Owner::Other("Control Centre".into()));
+        observations.mac_owned_window(&owner, Some(25), Some(0));
+    }
+    let outside = Owner::classify(
+        Some("/Users/student/Downloads/ControlCenter"),
+        Some(&identity(Signature::Signed("Apple".into()))),
+        "Control Centre",
+    );
+    assert_eq!(outside, Owner::Other("Control Centre".into()));
+    observations.mac_owned_window(&outside, Some(25), Some(0));
+    let unavailable = Owner::classify(None, None, "Control Centre");
+    observations.mac_owned_window(&unavailable, Some(25), Some(0));
+    let mut caps = capabilities();
+    let mut findings = Vec::new();
+    apply(Ok(observations), &mut caps.overlays, &mut findings);
+    assert_eq!(findings[0].window_count, Some(5));
+    assert_eq!(findings[0].display_names, ["Control Centre"]);
 }

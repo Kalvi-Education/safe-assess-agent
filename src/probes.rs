@@ -701,6 +701,7 @@ pub fn group_eligible<'a>(
     let mut counts = [0usize; APPLICATIONS.len()];
     let (mut unsigned, mut user_writable, mut high_risk) = (0usize, 0usize, 0usize);
     let (mut unsigned_names, mut high_risk_names) = (Vec::new(), Vec::new());
+    let mut user_writable_names = Vec::new();
     for (name, executable, eligible) in processes {
         let eligible = eligible && !apple_platform(executable);
         if let Some(index) = eligible.then(|| catalog_index(name, executable)).flatten() {
@@ -711,7 +712,10 @@ pub fn group_eligible<'a>(
                 unsigned += 1;
                 add_display_name(&mut unsigned_names, name);
             }
-            user_writable += usize::from(executable.user_writable);
+            if executable.user_writable {
+                user_writable += 1;
+                add_display_name(&mut user_writable_names, name);
+            }
             // Same rule on every OS: an unsigned main program the student started from their own
             // Downloads/Desktop/Documents/Temp. Rare on honest machines, and always closeable.
             if eligible && high_risk_executable(executable) {
@@ -746,7 +750,7 @@ pub fn group_eligible<'a>(
                 "executable:user-writable-path",
                 "Programs running from Downloads, Desktop, Documents or Temp",
                 user_writable,
-                Vec::new(),
+                user_writable_names,
             ),
             (HIGH_RISK_ID, HIGH_RISK_LABEL, high_risk, high_risk_names),
         ] {
