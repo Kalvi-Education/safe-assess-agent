@@ -5,6 +5,11 @@ name: SafeAgent Prod pilot packages (unsigned, no publication)
 # purpose. Students must be told verbally that this is an unsigned pilot build.
 # The signed release (safeagent-release.yml) and Internal Dev packaging are
 # separate and unaffected.
+# To serve these builds, the Assessment (nucleus-apps) prod-pilot channel needs
+# ASSESSMENT_V2_SAFEAGENT_CHANNEL=prod-pilot plus ASSESSMENT_V2_SAFEAGENT_VERSION and
+# ASSESSMENT_V2_SAFEAGENT_SOURCE_COMMIT set together (= this version + source_sha),
+# the prod bucket, and install squads; any missing/malformed pair fails closed.
+# See internal-dev.md "Dispatch, object layout and failure semantics".
 on:
   workflow_dispatch:
     inputs:

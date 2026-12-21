@@ -1,4 +1,9 @@
 name: SafeAgent internal Dev packages (unsigned)
+# After publishing, the Assessment (nucleus-apps) backend serves this build only when
+# ASSESSMENT_V2_SAFEAGENT_VERSION and ASSESSMENT_V2_SAFEAGENT_SOURCE_COMMIT are set
+# together to this version + source_sha; the pair selects the catalog prefix
+# internal-dev/<version>/<source_commit>/catalog.json. See internal-dev.md
+# "Dispatch, object layout and failure semantics". Never change one without the other.
 on:
   workflow_dispatch:
     inputs:

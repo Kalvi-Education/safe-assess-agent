@@ -254,6 +254,30 @@ orphan cleanup procedures before pilot use.
    compatibility approval. Approve an exact catalog path separately in backend
    configuration after inspection; its existence must not auto-enable access.
 
+   Backend configuration (Assessment API, nucleus-apps) pins the served build with
+   env vars that must always move together: `ASSESSMENT_V2_SAFEAGENT_VERSION`
+   (e.g. `0.3.4`) and `ASSESSMENT_V2_SAFEAGENT_SOURCE_COMMIT` (the full 40-char
+   `source_sha` dispatched here), plus on the prod-pilot channel
+   `ASSESSMENT_V2_SAFEAGENT_CHANNEL=prod-pilot` and
+   `ASSESSMENT_V2_SAFEAGENT_BUCKET` (the Prod GCS bucket holding the catalog and
+   installers; internal-dev uses the fixed `safeagent_org` bucket in the dev
+   project and needs no bucket var). The API derives the catalog prefix as
+   `<channel>/<VERSION>/<SOURCE_COMMIT>/catalog.json` in that bucket and
+   exact-matches the catalog's recorded `sourceCommit`, so a version-only change
+   points at a prefix that was never published (distribution fails), and a
+   source-only change serves the old version line from a new build. Rebuilds of
+   the same version publish under a new source commit, which is why the version
+   alone never identifies a build. Keep these keys as **runtime service env**
+   (Cloud Run env vars / Secret Manager references), deliberately not baked into
+   the image `.env`: they are read once at process start, so a rollout or rollback
+   is a paired config change plus a new service revision — no rebuild — and
+   rollback simply re-points the pair at the previous version/source commit,
+   whose catalog and installers are immutable objects still in the bucket. On the
+   internal-dev channel a missing/malformed source falls back to the original
+   reviewed build; on the prod-pilot channel any missing/malformed key (bucket
+   included) fails closed (distribution not configured) — never serve a mixed
+   configuration.
+
 GCS is not transactional across these objects. Catalog-last is the completeness
 marker: no catalog is attempted until all 15 target object creates return success.
 Consumers must never infer a release from a prefix listing or isolated installer.
