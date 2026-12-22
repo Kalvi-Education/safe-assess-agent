@@ -12,6 +12,12 @@ not become clean scans or automatic penalties.
 
 ## Current scope
 
+- **0.3.8** observes Apple Music and Terminal while running, and Finder only
+  while it owns regular visible windows. These `system-app` findings require
+  manual closure; Finder's background desktop shell remains allowed. HIBu and
+  the Assessment UI must accept this category before packaging/rollout. See
+  [macOS app rules](docs/macos-system-apps.md).
+
 - **0.3.5** corrects macOS overlay owner classification: verified Apple system UI
   is recognized independently of translated names such as Control Centre. The
   user-folder finding now includes bounded app-name hints with the same stable ID;

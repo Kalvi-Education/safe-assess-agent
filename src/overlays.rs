@@ -24,6 +24,8 @@ pub struct Observations {
     /// PIDs owning flagged (non-allowed) overlay windows. Local to the agent:
     /// used only to plan a consented close, never returned over the protocol.
     flagged_pids: Vec<u32>,
+    /// Finder is the desktop shell, so only its regular windows count as an app finding.
+    finder_windows: usize,
 }
 
 pub const OVERLAY_ELEVATED_LABEL: &str = "Potential overlay window properties";
@@ -86,6 +88,24 @@ impl Observations {
         Self {
             sharing_unchecked: !capture_permission,
             ..Self::default()
+        }
+    }
+
+    /// Records the canonical Apple-app classifier outcome, including incomplete identity.
+    /// Finder's desktop/icon windows use other layers and never require remediation.
+    pub fn mac_system_app_window(
+        &mut self,
+        app: Result<Option<crate::macos_apps::App>, &'static str>,
+        layer: Option<i64>,
+    ) {
+        match app {
+            Err(_) => self.incomplete = true,
+            Ok(Some(crate::macos_apps::App::Finder)) => match layer {
+                Some(0) => self.finder_windows += 1,
+                Some(_) => {}
+                None => self.incomplete = true,
+            },
+            _ => {}
         }
     }
 
@@ -233,6 +253,10 @@ pub fn apply(
     } else {
         LIMITATION
     };
+    if observations.finder_windows > 0 {
+        findings
+            .push(crate::macos_apps::App::Finder.finding(None, Some(observations.finder_windows)));
+    }
     for (id, label, count, display_names) in [
         (
             "overlay:elevated-window",
@@ -336,7 +360,10 @@ pub fn scan() -> Result<Observations, &'static str> {
     // Preflight only; never CGRequestScreenCaptureAccess, which would prompt.
     let mut observations = Observations::new(unsafe { CGPreflightScreenCaptureAccess() });
     let mut identifier = crate::signing::Identifier::default();
-    let mut owners = std::collections::HashMap::<u32, Owner>::new();
+    let mut owners = std::collections::HashMap::<
+        u32,
+        (Owner, Result<Option<crate::macos_apps::App>, &'static str>),
+    >::new();
     for index in 0..unsafe { CFArrayGetCount(list) } {
         let dictionary = unsafe { CFArrayGetValueAtIndex(list, index) };
         if dictionary.is_null() || unsafe { CFGetTypeID(dictionary) != CFDictionaryGetTypeID() } {
@@ -345,32 +372,44 @@ pub fn scan() -> Result<Observations, &'static str> {
         }
         let name = unsafe { owner(dictionary) };
         let pid = unsafe { number(dictionary, kCGWindowOwnerPID) }
-            .and_then(|pid| u32::try_from(pid).ok());
+            .and_then(|pid| u32::try_from(pid).ok())
+            .filter(|pid| *pid != 0);
         // One identity lookup per owning process. This also handles localized system UI such as
         // Control Centre, without trusting a process merely because it uses that display name.
-        let owner = pid.map_or_else(
-            || Owner::classify(None, None, name.as_deref().unwrap_or_default()),
+        let (owner, app) = pid.map_or_else(
+            || {
+                (
+                    Owner::classify(None, None, name.as_deref().unwrap_or_default()),
+                    Err("Window owner PID is unavailable; macOS app state is unknown."),
+                )
+            },
             |pid| {
                 owners
                     .entry(pid)
                     .or_insert_with(|| {
                         let image = crate::signing::image_path(pid);
                         let executable = identifier.identify(pid);
-                        Owner::classify(
-                            image.as_deref(),
-                            executable.as_deref(),
-                            name.as_deref().unwrap_or_default(),
+                        (
+                            Owner::classify(
+                                image.as_deref(),
+                                executable.as_deref(),
+                                name.as_deref().unwrap_or_default(),
+                            ),
+                            if image.is_none() {
+                                Err("Window owner image is unavailable; macOS app state is unknown.")
+                            } else {
+                                crate::macos_apps::identify(image.as_deref(), executable.as_deref())
+                            },
                         )
                     })
                     .clone()
             },
         );
-        observations.mac_owned_window(
-            &owner,
-            pid,
-            unsafe { number(dictionary, kCGWindowLayer) },
-            unsafe { number(dictionary, kCGWindowSharingState) },
-        );
+        let layer = unsafe { number(dictionary, kCGWindowLayer) };
+        observations.mac_system_app_window(app, layer);
+        observations.mac_owned_window(&owner, pid, layer, unsafe {
+            number(dictionary, kCGWindowSharingState)
+        });
     }
     unsafe {
         CFRelease(list);

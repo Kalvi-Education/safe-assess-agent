@@ -892,11 +892,10 @@ pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>)
     {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
         let mut system = System::new();
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
-        );
+        let refresh = ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet);
+        #[cfg(target_os = "macos")]
+        let refresh = refresh.with_user(sysinfo::UpdateKind::OnlyIfNotSet);
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
         // sysinfo has no enumeration error result. An empty snapshot or absence of
         // our own process is treated as a failed probe, never a clean machine.
         let self_visible = system
@@ -909,13 +908,30 @@ pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>)
         } else {
             caps.processes.status = Status::Available;
             let mut identifier = crate::signing::Identifier::default();
+            #[cfg(target_os = "macos")]
+            let mut system_apps = crate::macos_apps::Running::default();
+            #[cfg(target_os = "macos")]
+            let my_user = system
+                .process(sysinfo::Pid::from_u32(std::process::id()))
+                .and_then(|process| process.user_id())
+                .cloned();
             let identities: Vec<_> = system
                 .processes()
                 .iter()
                 .filter_map(|(pid, process)| {
                     let name = process.name().to_str()?;
                     let eligible = catalog_eligible(process.exe());
-                    Some((name, identifier.identify(pid.as_u32()), eligible))
+                    let executable = identifier.identify(pid.as_u32());
+                    #[cfg(target_os = "macos")]
+                    system_apps.observe(
+                        process.exe().and_then(std::path::Path::to_str),
+                        executable.as_deref(),
+                        my_user
+                            .as_ref()
+                            .zip(process.user_id())
+                            .map(|(me, user)| me == user),
+                    );
+                    Some((name, executable, eligible))
                 })
                 .collect();
             findings = group_eligible(
@@ -929,6 +945,8 @@ pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>)
                     .iter()
                     .map(|(name, executable, eligible)| (*name, executable.as_deref(), *eligible)),
             ));
+            #[cfg(target_os = "macos")]
+            system_apps.apply(&mut caps.processes, &mut findings);
             // Unqueryable services stay unreported rather than failing the probe:
             // per-service ACLs vary and must not turn honest machines into PROBE_FAILED.
             findings.extend(crate::remote::scan().findings());

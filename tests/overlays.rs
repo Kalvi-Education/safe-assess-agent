@@ -1,7 +1,80 @@
 use safeagent::{
+    macos_apps::App,
     overlays::{apply, Observations, Owner},
     probes::{capabilities, Status},
 };
+
+#[test]
+fn finder_regular_windows_are_reported_without_flagging_its_desktop_or_terminating_owner() {
+    let mut observations = Observations::new(false);
+    // Desktop/icon windows and the Finder process alone must not block an assessment.
+    observations.mac_system_app_window(Ok(Some(App::Finder)), Some(-2147483623));
+    observations.mac_system_app_window(Ok(Some(App::Finder)), Some(20));
+    observations.mac_owned_window(&Owner::System, Some(42), Some(-2147483623), None);
+    observations.mac_system_app_window(Ok(Some(App::Finder)), Some(0));
+    observations.mac_owned_window(&Owner::System, Some(42), Some(0), None);
+    observations.mac_system_app_window(Ok(Some(App::Finder)), Some(0));
+    observations.mac_owned_window(&Owner::System, Some(42), Some(0), None);
+    assert!(observations.flagged_pids().is_empty());
+
+    let mut caps = capabilities();
+    let mut findings = Vec::new();
+    apply(Ok(observations), &mut caps.overlays, &mut findings);
+    assert_eq!(caps.overlays.status, Status::Available);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].id, "application:finder");
+    assert_eq!(findings[0].category, "system-app");
+    assert_eq!(findings[0].label, "Finder windows");
+    assert_eq!(findings[0].window_count, Some(2));
+    assert_eq!(findings[0].process_count, None);
+}
+
+#[test]
+fn finder_background_shell_and_unmatched_owner_names_stay_clear() {
+    let mut observations = Observations::new(false);
+    observations.mac_system_app_window(Ok(Some(App::Finder)), Some(-1));
+    observations.mac_owned_window(&Owner::System, Some(42), Some(-1), None);
+    observations.mac_system_app_window(Ok(None), Some(0));
+    observations.mac_owned_window(&Owner::Other("Finder".into()), Some(43), Some(0), None);
+
+    let mut caps = capabilities();
+    let mut findings = Vec::new();
+    apply(Ok(observations), &mut caps.overlays, &mut findings);
+    assert_eq!(caps.overlays.status, Status::Available);
+    assert!(findings.is_empty());
+}
+
+#[test]
+fn unreadable_finder_layers_preserve_findings_and_incomplete_coverage() {
+    let mut observations = Observations::new(false);
+    observations.mac_system_app_window(Ok(Some(App::Finder)), Some(0));
+    observations.mac_owned_window(&Owner::System, Some(42), Some(0), None);
+    observations.mac_system_app_window(Ok(Some(App::Finder)), None);
+    observations.mac_owned_window(&Owner::System, Some(42), None, None);
+
+    let mut caps = capabilities();
+    let mut findings = Vec::new();
+    apply(Ok(observations), &mut caps.overlays, &mut findings);
+    assert_eq!(caps.overlays.status, Status::Error);
+    assert_eq!(findings[0].id, "application:finder");
+}
+
+#[test]
+fn missing_window_owner_pid_or_image_does_not_report_clean() {
+    for message in [
+        "Window owner PID unavailable",
+        "Window owner image unavailable",
+    ] {
+        let mut observations = Observations::new(false);
+        observations.mac_system_app_window(Err(message), Some(0));
+        observations.mac_owned_window(&Owner::Unknown, None, Some(0), None);
+        let mut caps = capabilities();
+        let mut findings = Vec::new();
+        apply(Ok(observations), &mut caps.overlays, &mut findings);
+        assert_eq!(caps.overlays.status, Status::Error);
+        assert!(findings.is_empty());
+    }
+}
 
 #[test]
 fn mac_metadata_groups_properties_without_suppressing_system_windows() {

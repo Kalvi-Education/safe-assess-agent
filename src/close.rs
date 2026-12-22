@@ -419,6 +419,7 @@ mod tests {
     #[test]
     fn closeable_set_excludes_non_app_categories() {
         for category in [
+            "system-app",
             "unverified",
             "overlay",
             "display",
@@ -427,6 +428,22 @@ mod tests {
         ] {
             assert!(!CLOSEABLE.contains(&category));
         }
+    }
+
+    #[test]
+    fn macos_system_app_findings_never_select_processes_for_termination() {
+        let apple = exe(Signature::Signed("Apple".into()), false);
+        let selected = plan_with_policy(
+            [
+                cand(1, "Music", Some(&apple)),
+                cand(2, "Finder", Some(&apple)),
+                cand(3, "Terminal", Some(&apple)),
+            ],
+            &labels(&["Apple Music", "Finder windows", "Terminal"]),
+            &[],
+            &[1, 2, 3],
+        );
+        assert!(selected.values().all(Vec::is_empty));
     }
 
     #[test]
