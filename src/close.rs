@@ -56,14 +56,17 @@ pub fn plan<'a>(
     candidates: impl IntoIterator<Item = Candidate<'a>>,
     labels: &[String],
 ) -> BTreeMap<String, Vec<u32>> {
-    plan_with_policy(candidates, labels, &[])
+    plan_with_policy(candidates, labels, &[], &[])
 }
 
-/// As `plan`, plus server-signed blocklist entries closeable by their exact label.
+/// As `plan`, plus server-signed blocklist entries closeable by their exact label,
+/// plus third-party processes owning flagged overlay windows (`overlay_pids`,
+/// intersected with the overlay finding labels present in `labels`).
 pub fn plan_with_policy<'a>(
     candidates: impl IntoIterator<Item = Candidate<'a>>,
     labels: &[String],
     blocked: &[crate::auth::BlockedApp],
+    overlay_pids: &[u32],
 ) -> BTreeMap<String, Vec<u32>> {
     let mut plan: BTreeMap<String, Vec<u32>> =
         labels.iter().map(|l| (l.clone(), Vec::new())).collect();
@@ -84,6 +87,23 @@ pub fn plan_with_policy<'a>(
             .and_then(|_| plan.get_mut(crate::probes::HIGH_RISK_LABEL))
         {
             pids.push(c.pid);
+        }
+        // Flagged overlay owners are third-party apps the student asked to close,
+        // under exactly the protections above (never browsers, Self, Apple
+        // platform, protected ancestors, other users, or background helpers —
+        // and never the Chrome hosting the assessment, whose windows the
+        // overlay probe classifies as an allowed owner and never flags).
+        if overlay_pids.contains(&c.pid) {
+            for label in labels
+                .iter()
+                .filter(|label| crate::overlays::OVERLAY_LABELS.contains(&label.as_str()))
+            {
+                if let Some(pids) = plan.get_mut(label) {
+                    if !pids.contains(&c.pid) {
+                        pids.push(c.pid);
+                    }
+                }
+            }
         }
         for app in blocked {
             let matched = !crate::probes::policy_findings(
@@ -167,6 +187,15 @@ pub fn run(labels: &[String], blocked: &[crate::auth::BlockedApp]) -> CloseResul
             Some((pid.as_u32(), name, exe, same_user, eligible, protected))
         })
         .collect();
+    // Fresh overlay scan at close time: only currently flagged third-party
+    // owners are eligible, and their PIDs never leave the agent. Linux has no
+    // overlay observability, so nothing is ever eligible there.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let overlay_pids = crate::overlays::scan()
+        .map(|observations| observations.flagged_pids().to_vec())
+        .unwrap_or_default();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let overlay_pids: Vec<u32> = Vec::new();
     let plan = plan_with_policy(
         rows.iter().map(
             |(pid, name, exe, same_user, eligible, protected)| Candidate {
@@ -180,6 +209,7 @@ pub fn run(labels: &[String], blocked: &[crate::auth::BlockedApp]) -> CloseResul
         ),
         labels,
         blocked,
+        &overlay_pids,
     );
     let unique: std::collections::BTreeSet<u32> = plan.values().flatten().copied().collect();
     let targets: Vec<(Pid, u64)> = unique
@@ -440,7 +470,39 @@ mod tests {
             [cand(1, "cluely.exe", Some(&target)), protected],
             &labels(&["Cluely"]),
             &[app],
+            &[],
         );
         assert_eq!(result["Cluely"], [1]);
+    }
+
+    #[test]
+    fn flagged_overlay_owners_close_under_same_protections() {
+        let third_party = exe(Signature::Signed("Other Inc.".into()), false);
+        let label = crate::overlays::OVERLAY_ELEVATED_LABEL;
+        let mut protected = cand(8, "Kivi", Some(&third_party));
+        protected.protected = true;
+        let browser_named = cand(9, "Google Chrome", Some(&third_party));
+        let result = plan_with_policy(
+            [
+                cand(7, "Kivi", Some(&third_party)),
+                cand(10, "Dia", Some(&third_party)),
+                protected,
+                browser_named,
+            ],
+            &labels(&[label]),
+            &[],
+            &[7, 8, 9, 10],
+        );
+        // Third-party owners close; protected ancestors and browsers never do.
+        assert_eq!(result[label], [7, 10]);
+
+        // Without the overlay label in the grant, owners are untouched.
+        let result = plan_with_policy(
+            [cand(7, "Kivi", Some(&third_party))],
+            &labels(&["Unrelated app"]),
+            &[],
+            &[7],
+        );
+        assert!(result["Unrelated app"].is_empty());
     }
 }

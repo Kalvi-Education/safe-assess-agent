@@ -21,7 +21,19 @@ pub struct Observations {
     pub sharing_unchecked: bool,
     elevated_owners: Vec<String>,
     restricted_owners: Vec<String>,
+    /// PIDs owning flagged (non-allowed) overlay windows. Local to the agent:
+    /// used only to plan a consented close, never returned over the protocol.
+    flagged_pids: Vec<u32>,
 }
+
+pub const OVERLAY_ELEVATED_LABEL: &str = "Potential overlay window properties";
+pub const OVERLAY_RESTRICTED_LABEL: &str = "Windows hidden from screen capture";
+pub const OVERLAY_NO_ACTIVATE_LABEL: &str = "Always-on-top windows that do not take focus";
+pub const OVERLAY_LABELS: [&str; 3] = [
+    OVERLAY_ELEVATED_LABEL,
+    OVERLAY_RESTRICTED_LABEL,
+    OVERLAY_NO_ACTIVATE_LABEL,
+];
 
 /// Who drew a window. Allowed owners are the same on every OS: the operating system's own UI and
 /// genuine Google Chrome, whose screen-sharing bar and Meet picture-in-picture windows the
@@ -79,7 +91,25 @@ impl Observations {
 
     /// Verified system/browser UI is scanned without counting as an overlay. Translated or
     /// spoofed owner names cannot change the decision; untrusted names remain bounded hints.
-    pub fn mac_owned_window(&mut self, owner: &Owner, layer: Option<i64>, sharing: Option<i64>) {
+    pub fn flagged_pids(&self) -> &[u32] {
+        &self.flagged_pids
+    }
+
+    fn note_flagged_pid(&mut self, pid: Option<u32>) {
+        if let Some(pid) = pid.filter(|pid| *pid != 0) {
+            if !self.flagged_pids.contains(&pid) {
+                self.flagged_pids.push(pid);
+            }
+        }
+    }
+
+    pub fn mac_owned_window(
+        &mut self,
+        owner: &Owner,
+        pid: Option<u32>,
+        layer: Option<i64>,
+        sharing: Option<i64>,
+    ) {
         if owner.allowed() {
             self.scanned += 1;
             return;
@@ -88,6 +118,9 @@ impl Observations {
         let restricted = self.restricted;
         self.mac_window(layer, sharing);
         if let Owner::Other(owner) = owner {
+            if self.elevated > elevated || self.restricted > restricted {
+                self.note_flagged_pid(pid);
+            }
             if self.elevated > elevated {
                 crate::probes::add_display_name(&mut self.elevated_owners, owner);
             }
@@ -119,6 +152,7 @@ impl Observations {
     pub fn windows_owned_window(
         &mut self,
         owner: &Owner,
+        pid: u32,
         visible: bool,
         style: Option<u32>,
         affinity: Option<u32>,
@@ -131,6 +165,12 @@ impl Observations {
             (self.elevated, self.restricted, self.no_activate);
         self.windows_window(visible, style, affinity);
         if let Owner::Other(name) = owner {
+            if self.elevated > elevated
+                || self.restricted > restricted
+                || self.no_activate > no_activate
+            {
+                self.note_flagged_pid(Some(pid));
+            }
             if self.elevated > elevated || self.no_activate > no_activate {
                 crate::probes::add_display_name(&mut self.elevated_owners, name);
             }
@@ -196,19 +236,19 @@ pub fn apply(
     for (id, label, count, display_names) in [
         (
             "overlay:elevated-window",
-            "Potential overlay window properties",
+            OVERLAY_ELEVATED_LABEL,
             observations.elevated,
             observations.elevated_owners,
         ),
         (
             "overlay:sharing-restricted",
-            "Windows hidden from screen capture",
+            OVERLAY_RESTRICTED_LABEL,
             observations.restricted,
             observations.restricted_owners,
         ),
         (
             "overlay:no-activate",
-            "Always-on-top windows that do not take focus",
+            OVERLAY_NO_ACTIVATE_LABEL,
             observations.no_activate,
             Vec::new(),
         ),
@@ -327,6 +367,7 @@ pub fn scan() -> Result<Observations, &'static str> {
         );
         observations.mac_owned_window(
             &owner,
+            pid,
             unsafe { number(dictionary, kCGWindowLayer) },
             unsafe { number(dictionary, kCGWindowSharingState) },
         );
@@ -397,7 +438,7 @@ pub fn scan() -> Result<Observations, &'static str> {
             .clone();
         context
             .observations
-            .windows_owned_window(&owner, true, style, affinity);
+            .windows_owned_window(&owner, pid, true, style, affinity);
         1
     }
     struct Context {

@@ -680,6 +680,23 @@ pub fn apple_platform(executable: Option<&Executable>) -> bool {
     executable.is_some_and(|e| e.signature == Signature::Signed("Apple".into()))
 }
 
+/// Genuine Google Chrome by signing identity only — never by process name. The
+/// assessment itself runs in Chrome (Layer 1 lockdown, Layer 2 capture), so no
+/// copy of it is ever listed as a finding, whatever folder it was launched
+/// from. A renamed unsigned binary calling itself Chrome fails both anchors
+/// and is still reported.
+pub fn verified_chrome(executable: &Executable) -> bool {
+    let Signature::Signed(signer) = &executable.signature else {
+        return false;
+    };
+    #[cfg(target_os = "windows")]
+    return signer == crate::attestation::GOOGLE_SIGNER
+        && executable.original_filename.as_deref() == Some("chrome.exe");
+    #[cfg(not(target_os = "windows"))]
+    return signer == crate::attestation::GOOGLE_TEAM_ID
+        && executable.product_name.as_deref() == Some("com.google.Chrome");
+}
+
 pub fn group_applications<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Finding> {
     group_processes(names.into_iter().map(|name| (name, None)))
 }
@@ -712,7 +729,7 @@ pub fn group_eligible<'a>(
                 unsigned += 1;
                 add_display_name(&mut unsigned_names, name);
             }
-            if executable.user_writable {
+            if executable.user_writable && !verified_chrome(executable) {
                 user_writable += 1;
                 add_display_name(&mut user_writable_names, name);
             }
@@ -1038,5 +1055,50 @@ mod tests {
         let unsigned = executable(Signature::Unsigned);
         let findings = group_eligible([("SomeAgent", Some(&unsigned), true)]);
         assert!(findings.iter().any(|f| f.id == "executable:unsigned"));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn chrome_identity() -> Executable {
+        Executable {
+            signature: Signature::Signed(crate::attestation::GOOGLE_TEAM_ID.into()),
+            company: None,
+            original_filename: None,
+            product_name: Some("com.google.Chrome".into()),
+            user_writable: true,
+            is_self: false,
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn chrome_identity() -> Executable {
+        Executable {
+            signature: Signature::Signed(crate::attestation::GOOGLE_SIGNER.into()),
+            company: None,
+            original_filename: Some("chrome.exe".into()),
+            product_name: None,
+            user_writable: true,
+            is_self: false,
+        }
+    }
+
+    #[test]
+    fn verified_chrome_is_never_listed_from_user_folders() {
+        // Genuine Chrome launched from Downloads: identity-verified, so the
+        // user-writable aggregate must not list it — the assessment runs in it.
+        let chrome = chrome_identity();
+        assert!(verified_chrome(&chrome));
+        let findings = group_eligible([("Google Chrome", Some(&chrome), true)]);
+        assert!(findings
+            .iter()
+            .all(|f| f.id != "executable:user-writable-path"));
+
+        // Name-only spoof: an unsigned binary calling itself Chrome still counts.
+        let mut spoof = chrome_identity();
+        spoof.signature = Signature::Unsigned;
+        assert!(!verified_chrome(&spoof));
+        let findings = group_eligible([("Google Chrome", Some(&spoof), true)]);
+        assert!(findings
+            .iter()
+            .any(|f| f.id == "executable:user-writable-path"));
     }
 }
