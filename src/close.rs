@@ -12,6 +12,8 @@ pub const CLOSEABLE: [&str; 5] = [
     "communication",
     "editor",
 ];
+// HIBu groups the native overlay findings under this label in signed Close grants.
+const GROUPED_OVERLAY_LABEL: &str = "Screen overlay window";
 const POLITE_WAIT: Duration = Duration::from_secs(5);
 const FORCE_WAIT: Duration = Duration::from_millis(2500);
 
@@ -94,10 +96,10 @@ pub fn plan_with_policy<'a>(
         // and never the Chrome hosting the assessment, whose windows the
         // overlay probe classifies as an allowed owner and never flags).
         if overlay_pids.contains(&c.pid) {
-            for label in labels
-                .iter()
-                .filter(|label| crate::overlays::OVERLAY_LABELS.contains(&label.as_str()))
-            {
+            for label in labels.iter().filter(|label| {
+                label.as_str() == GROUPED_OVERLAY_LABEL
+                    || crate::overlays::OVERLAY_LABELS.contains(&label.as_str())
+            }) {
                 if let Some(pids) = plan.get_mut(label) {
                     if !pids.contains(&c.pid) {
                         pids.push(c.pid);
@@ -478,23 +480,32 @@ mod tests {
     #[test]
     fn flagged_overlay_owners_close_under_same_protections() {
         let third_party = exe(Signature::Signed("Other Inc.".into()), false);
-        let label = crate::overlays::OVERLAY_ELEVATED_LABEL;
-        let mut protected = cand(8, "Kivi", Some(&third_party));
-        protected.protected = true;
-        let browser_named = cand(9, "Google Chrome", Some(&third_party));
-        let result = plan_with_policy(
-            [
-                cand(7, "Kivi", Some(&third_party)),
-                cand(10, "Dia", Some(&third_party)),
-                protected,
-                browser_named,
-            ],
-            &labels(&[label]),
-            &[],
-            &[7, 8, 9, 10],
-        );
-        // Third-party owners close; protected ancestors and browsers never do.
-        assert_eq!(result[label], [7, 10]);
+        for label in [
+            "Screen overlay window",
+            crate::overlays::OVERLAY_ELEVATED_LABEL,
+        ] {
+            let mut protected = cand(8, "Kivi", Some(&third_party));
+            protected.protected = true;
+            let mut other_user = cand(11, "Other app", Some(&third_party));
+            other_user.same_user = false;
+            let mut helper = cand(12, "Background helper", Some(&third_party));
+            helper.eligible = false;
+            let result = plan_with_policy(
+                [
+                    cand(7, "Kivi", Some(&third_party)),
+                    cand(9, "Google Chrome", Some(&third_party)),
+                    cand(10, "Dia", Some(&third_party)),
+                    other_user,
+                    helper,
+                    cand(13, "Ordinary app", Some(&third_party)),
+                    protected,
+                ],
+                &labels(&[label]),
+                &[],
+                &[7, 8, 9, 10, 11, 12],
+            );
+            assert_eq!(result[label], [7, 10], "{label}");
+        }
 
         // Without the overlay label in the grant, owners are untouched.
         let result = plan_with_policy(

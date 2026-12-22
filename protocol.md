@@ -382,15 +382,17 @@ connection, never stored. Preflight and close grants are rejected cross-purpose 
 The parent check runs before grant verification.
 
 Only labels named in the grant, in categories ai-assistant, remote-desktop, screen-recorder,
-communication or editor, are closed. Never closed: own pid and the whole parent chain, other users'
-processes, OS locations, Apple-signed processes, SafeAgent, Chrome/Chromium/Edge (incl. helpers).
+communication or editor, are closed by catalog match. The grouped HIBu label `Screen overlay window`
+and native overlay labels select only eligible third-party owners flagged by a fresh overlay scan.
+Never closed: own pid and the whole parent chain, other users' processes, OS locations,
+Apple-signed processes, SafeAgent, Chrome/Chromium/Edge (incl. helpers).
 macOS/Linux: SIGTERM, wait ≤5 s, SIGKILL, wait ≤2.5 s. Windows: `WM_CLOSE` to top-level windows,
 then `TerminateProcess`. A process is still running only if pid and start time both match.
 
 The signed reply carries `purpose:"assessment-close"`, `preflightId`, `assessmentSlug` and
 `closeResult:{closed[],stillRunning[],notFound[]}` (labels only; no PIDs or paths); `closeResult` is
-covered by the `kalvium.safeagent.result.v1` signature. Uncloseable labels (unverified, overlay,
-display) and labels with no eligible process are returned in `notFound`.
+covered by the `kalvium.safeagent.result.v1` signature. Non-closeable labels and labels with no
+eligible process are returned in `notFound`.
 
 ## 0.3.4 additions (backward compatible)
 
