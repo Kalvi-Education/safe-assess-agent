@@ -708,7 +708,7 @@ pub fn group_eligible<'a>(
             counts[index] += 1;
         }
         if let Some(executable) = executable.filter(|executable| !executable.is_self) {
-            if executable.unverified() {
+            if executable.unverified() && !apple_platform(Some(executable)) {
                 unsigned += 1;
                 add_display_name(&mut unsigned_names, name);
             }
@@ -1009,5 +1009,34 @@ fn display_count() -> Result<u32, &'static str> {
         Ok(count)
     } else {
         Err("Windows display enumeration failed; display state is unknown.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn executable(signature: Signature) -> Executable {
+        Executable {
+            signature,
+            company: None,
+            original_filename: None,
+            product_name: None,
+            user_writable: false,
+            is_self: false,
+        }
+    }
+
+    #[test]
+    fn apple_platform_daemons_are_never_counted_unsigned() {
+        // MobileDeviceUpdater & friends: valid Apple platform signatures must not
+        // surface as "Unsigned programs running".
+        let apple = executable(Signature::Signed("Apple".into()));
+        let findings = group_eligible([("MobileDeviceUpdater", Some(&apple), true)]);
+        assert!(findings.iter().all(|f| f.id != "executable:unsigned"));
+
+        let unsigned = executable(Signature::Unsigned);
+        let findings = group_eligible([("SomeAgent", Some(&unsigned), true)]);
+        assert!(findings.iter().any(|f| f.id == "executable:unsigned"));
     }
 }

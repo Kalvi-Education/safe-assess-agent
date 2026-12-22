@@ -675,6 +675,23 @@ mod macos_impl {
         })
     }
 
+    /// Apple platform binaries (MobileDeviceUpdater, cryptexd, remotepairingd, …) are validly
+    /// signed by Apple but carry no Team ID and may not report a platform identifier here, so
+    /// the generic valid+no-team rule below would call them Unsigned. Anchor on the signed
+    /// identifier plus a system path only: a renamed copy in a user folder keeps neither.
+    fn apple_platform_binary(identifier: Option<&str>, path: &[u8]) -> bool {
+        let Some(identifier) = identifier else {
+            return false;
+        };
+        if !identifier.starts_with("com.apple.") {
+            return false;
+        }
+        let path = std::str::from_utf8(path).unwrap_or_default();
+        ["/System/Library/", "/Library/Apple/", "/usr/libexec/"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+    }
+
     /// Returns the signature and the signing identifier (bundle ID for apps) used as the
     /// macOS analogue of OriginalFilename.
     fn signature(path: &[u8]) -> (Signature, Option<String>) {
@@ -706,13 +723,40 @@ mod macos_impl {
             let platform = !CFDictionaryGetValue(info, kSecCodeInfoPlatformIdentifier).is_null();
             CFRelease(info);
             let signature = match valid {
-                0 if platform => Signature::Signed("Apple".into()),
+                0 if platform || apple_platform_binary(identifier.as_deref(), path) => {
+                    Signature::Signed("Apple".into())
+                }
                 // Ad-hoc signatures (no Team ID) carry no publisher identity.
                 0 => team.map_or(Signature::Unsigned, Signature::Signed),
                 code if UNSIGNED.contains(&code) => Signature::Unsigned,
                 _ => Signature::Unknown,
             };
             (signature, identifier)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::apple_platform_binary;
+
+        #[test]
+        fn apple_platform_binary_requires_apple_id_and_system_path() {
+            let daemon = "/Library/Apple/System/Library/PrivateFrameworks/MobileDevice.framework\
+                          /Versions/A/Resources/MobileDeviceUpdater.app/Contents/MacOS/MobileDeviceUpdater";
+            assert!(apple_platform_binary(
+                Some("com.apple.MobileDeviceUpdater"),
+                daemon.as_bytes()
+            ));
+            // A renamed copy under a user folder keeps neither anchor.
+            assert!(!apple_platform_binary(
+                Some("com.apple.MobileDeviceUpdater"),
+                b"/Users/student/Downloads/MobileDeviceUpdater"
+            ));
+            assert!(!apple_platform_binary(
+                Some("com.evil.agent"),
+                b"/usr/libexec/agent"
+            ));
+            assert!(!apple_platform_binary(None, b"/usr/libexec/foo"));
         }
     }
 }
