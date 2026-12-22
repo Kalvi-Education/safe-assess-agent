@@ -54,7 +54,10 @@ jobs:
         working-directory: .
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/main
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Dispatch from the main branch (--ref main). Tag refs are records only; source_sha selects the exact commit to package."
+            exit 1
+          fi
           test "$GITHUB_REF_PROTECTED" = true
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$SAFEAGENT_ALLOWED_EXTENSION_IDS" = lfmldljfbheedcddndbnfckfkhjmkekp
@@ -135,7 +138,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/main
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Dispatch from the main branch (--ref main). Tag refs are records only; source_sha selects the exact commit to package."
+            exit 1
+          fi
           test "$GITHUB_REF_PROTECTED" = true
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$SAFEAGENT_ALLOWED_EXTENSION_IDS" = lfmldljfbheedcddndbnfckfkhjmkekp
@@ -190,7 +196,10 @@ jobs:
 
   prerelease:
     needs: publish-dev
-    environment: safeagent-internal-dev-publishing
+    # No environment gate: publish-dev already passed the
+    # safeagent-internal-dev-publishing approval in this run and this job only
+    # runs after it succeeds. Keeps GCP OIDC (publish) and GitHub
+    # contents:write (here) on separate runners with separate tokens.
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -208,7 +217,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/main
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Dispatch from the main branch (--ref main). Tag refs are records only; source_sha selects the exact commit to package."
+            exit 1
+          fi
           test "$GITHUB_REF_PROTECTED" = true
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
