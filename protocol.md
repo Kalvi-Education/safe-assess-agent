@@ -382,15 +382,17 @@ connection, never stored. Preflight and close grants are rejected cross-purpose 
 The parent check runs before grant verification.
 
 Only labels named in the grant, in categories ai-assistant, remote-desktop, screen-recorder,
-communication or editor, are closed. Never closed: own pid and the whole parent chain, other users'
-processes, OS locations, Apple-signed processes, SafeAgent, Chrome/Chromium/Edge (incl. helpers).
+communication or editor, are closed by catalog match. The grouped HIBu label `Screen overlay window`
+and native overlay labels select only eligible third-party owners flagged by a fresh overlay scan.
+Never closed: own pid and the whole parent chain, other users' processes, OS locations,
+Apple-signed processes, SafeAgent, Chrome/Chromium/Edge (incl. helpers).
 macOS/Linux: SIGTERM, wait ≤5 s, SIGKILL, wait ≤2.5 s. Windows: `WM_CLOSE` to top-level windows,
 then `TerminateProcess`. A process is still running only if pid and start time both match.
 
 The signed reply carries `purpose:"assessment-close"`, `preflightId`, `assessmentSlug` and
 `closeResult:{closed[],stillRunning[],notFound[]}` (labels only; no PIDs or paths); `closeResult` is
-covered by the `kalvium.safeagent.result.v1` signature. Uncloseable labels (unverified, overlay,
-display) and labels with no eligible process are returned in `notFound`.
+covered by the `kalvium.safeagent.result.v1` signature. Non-closeable labels and labels with no
+eligible process are returned in `notFound`.
 
 ## 0.3.4 additions (backward compatible)
 
@@ -444,3 +446,24 @@ in an OS location, independent of localized names such as Control Centre. Names
 alone never exempt a window; missing identity remains untrusted. Chrome retains
 its existing verified-browser exemption. No signature, authorization, consent or
 window-metadata coverage checks are bypassed. See [finding guidance](docs/finding-guidance.md).
+
+## 0.3.8 macOS app findings (receiver update required)
+
+Off unless the binary is built with `SAFEAGENT_MACOS_SYSTEM_APPS=true`.
+
+Consented observations include canonical Apple Music and Terminal processes for
+the current user and ordinary visible Finder windows. Finder's background shell,
+desktop/icon windows and other Apple components retain their exclusions.
+
+These findings introduce category `system-app`: `application:apple-music` /
+`Apple Music` with `processCount`, `application:terminal` / `Terminal` with
+`processCount`, and `application:finder` / `Finder windows` with `windowCount`.
+They are signed observations requiring manual remediation, never new automatic
+close targets. No paths, titles, PIDs, contents or new permissions are exposed.
+Unavailable identity/ownership or required window metadata remains an error,
+preserving partial findings rather than returning clean.
+
+**Compatibility:** older HIBu validators reject this category. Receivers must
+accept/preserve it, show exact labels and manual instructions, and exclude it
+from automatic close grants before packaging/rollout. See the
+[integration gate and verification](docs/macos-system-apps.md).

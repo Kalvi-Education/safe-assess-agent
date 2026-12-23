@@ -687,9 +687,14 @@ mod macos_impl {
             return false;
         }
         let path = std::str::from_utf8(path).unwrap_or_default();
-        ["/System/Library/", "/Library/Apple/", "/usr/libexec/"]
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
+        [
+            "/System/Library/",
+            "/System/Applications/",
+            "/Library/Apple/",
+            "/usr/libexec/",
+        ]
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
     }
 
     /// Returns the signature and the signing identifier (bundle ID for apps) used as the
@@ -757,6 +762,14 @@ mod macos_impl {
                 b"/usr/libexec/agent"
             ));
             assert!(!apple_platform_binary(None, b"/usr/libexec/foo"));
+            assert!(apple_platform_binary(
+                Some("com.apple.Music"),
+                b"/System/Applications/Music.app/Contents/MacOS/Music"
+            ));
+            assert!(!apple_platform_binary(
+                Some("com.apple.Music"),
+                b"/Users/student/Downloads/Music.app/Contents/MacOS/Music"
+            ));
         }
     }
 }
