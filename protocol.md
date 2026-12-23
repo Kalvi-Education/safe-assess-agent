@@ -449,6 +449,8 @@ window-metadata coverage checks are bypassed. See [finding guidance](docs/findin
 
 ## 0.3.8 macOS app findings (receiver update required)
 
+Off unless the binary is built with `SAFEAGENT_MACOS_SYSTEM_APPS=true`.
+
 Consented observations include canonical Apple Music and Terminal processes for
 the current user and ordinary visible Finder windows. Finder's background shell,
 desktop/icon windows and other Apple components retain their exclusions.

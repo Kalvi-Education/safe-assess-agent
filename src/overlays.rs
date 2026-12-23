@@ -406,7 +406,9 @@ pub fn scan() -> Result<Observations, &'static str> {
             },
         );
         let layer = unsafe { number(dictionary, kCGWindowLayer) };
-        observations.mac_system_app_window(app, layer);
+        if crate::macos_apps::ENABLED {
+            observations.mac_system_app_window(app, layer);
+        }
         observations.mac_owned_window(&owner, pid, layer, unsafe {
             number(dictionary, kCGWindowSharingState)
         });

@@ -946,7 +946,9 @@ pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>)
                     .map(|(name, executable, eligible)| (*name, executable.as_deref(), *eligible)),
             ));
             #[cfg(target_os = "macos")]
-            system_apps.apply(&mut caps.processes, &mut findings);
+            if crate::macos_apps::ENABLED {
+                system_apps.apply(&mut caps.processes, &mut findings);
+            }
             // Unqueryable services stay unreported rather than failing the probe:
             // per-service ACLs vary and must not turn honest machines into PROBE_FAILED.
             findings.extend(crate::remote::scan().findings());

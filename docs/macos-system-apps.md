@@ -1,5 +1,8 @@
 # macOS student-facing system apps (0.3.8)
 
+**Off by default.** Findings are reported only by builds compiled with
+`SAFEAGENT_MACOS_SYSTEM_APPS=true`. Packaging workflows do not set it.
+
 ## Behavior
 
 Device Check reports Music and Terminal running as the current user. Finder

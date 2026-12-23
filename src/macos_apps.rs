@@ -9,6 +9,13 @@ const FINDER_IMAGE: &str = "/System/Library/CoreServices/Finder.app/Contents/Mac
 const TERMINAL_IMAGE: &str = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal";
 const COVERAGE_UNAVAILABLE: &str = "Music, Finder or Terminal identity or ownership could not be verified; macOS app state is unknown.";
 
+/// Off unless the build sets `SAFEAGENT_MACOS_SYSTEM_APPS=true`. HIBu releases that predate the
+/// `system-app` category reject the whole observation, so enable only after receivers ship it.
+pub const ENABLED: bool = match option_env!("SAFEAGENT_MACOS_SYSTEM_APPS") {
+    Some(value) => matches!(value.as_bytes(), b"true"),
+    None => false,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum App {
     Music,
