@@ -8,6 +8,7 @@ mod device_key_macos;
 #[cfg(target_os = "windows")]
 mod device_key_windows;
 pub mod environment;
+pub mod macos_apps;
 pub mod overlays;
 pub mod probes;
 pub mod remote;
