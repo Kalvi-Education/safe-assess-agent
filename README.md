@@ -12,6 +12,10 @@ not become clean scans or automatic penalties.
 
 ## Current scope
 
+- **0.3.9** reports the Linux desktop session (`sessionType`: `x11`, `wayland`
+  or `unknown`) on preflight scans, and names it in the overlay limitation.
+  Overlays stay `unsupported` on Linux. Optional and unsigned; older receivers
+  ignore it. See `protocol.md`.
 - **0.3.8** observes Apple Music and Terminal while running, and Finder only
   while it owns regular visible windows. These `system-app` findings require
   manual closure; Finder's background desktop shell remains allowed. HIBu and
