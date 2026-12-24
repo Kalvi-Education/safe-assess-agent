@@ -963,10 +963,61 @@ pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>)
         #[cfg(target_os = "linux")]
         {
             caps.overlays.status = Status::Unsupported;
-            caps.overlays.limitation = "Overlay and capture-exclusion windows are not observable on Linux; this is not a clean result.";
+            caps.overlays.limitation = linux_overlay_limitation(linux_session_type(
+                std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+                std::env::var_os("WAYLAND_DISPLAY").is_some(),
+            ));
         }
     }
     (caps, findings)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinuxSession {
+    X11,
+    Wayland,
+    Unknown,
+}
+
+/// Classifies the desktop session. `DISPLAY` is deliberately ignored: Wayland sessions also set
+/// it for XWayland, so it cannot identify X11.
+pub fn linux_session_type(
+    xdg_session_type: Option<&str>,
+    wayland_display_set: bool,
+) -> LinuxSession {
+    match xdg_session_type
+        .map(|value| value.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("wayland") => LinuxSession::Wayland,
+        Some("x11") => LinuxSession::X11,
+        _ if wayland_display_set => LinuxSession::Wayland,
+        _ => LinuxSession::Unknown,
+    }
+}
+
+pub fn linux_overlay_limitation(session: LinuxSession) -> &'static str {
+    match session {
+        LinuxSession::Wayland => "Overlay windows are not observable in a Linux Wayland session; this is not a clean result.",
+        LinuxSession::X11 => "Overlay windows are not read yet in a Linux X11 session; this is not a clean result.",
+        LinuxSession::Unknown => "Overlay windows are not observable on Linux (desktop session type unknown); this is not a clean result.",
+    }
+}
+
+/// Desktop session type for the preflight reply; `None` off Linux so other platforms omit it.
+pub fn session_type() -> Option<LinuxSession> {
+    #[cfg(target_os = "linux")]
+    {
+        Some(linux_session_type(
+            std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+            std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
 }
 
 /// Connected DRM connectors (`status` file = "connected"). Works on X11 and Wayland.
@@ -1052,6 +1103,50 @@ fn display_count() -> Result<u32, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_session_type_uses_session_variables_and_ignores_display() {
+        assert_eq!(
+            linux_session_type(Some("wayland"), false),
+            LinuxSession::Wayland
+        );
+        assert_eq!(linux_session_type(Some("X11"), true), LinuxSession::X11);
+        assert_eq!(linux_session_type(None, true), LinuxSession::Wayland);
+        assert_eq!(
+            linux_session_type(Some("tty"), false),
+            LinuxSession::Unknown
+        );
+        assert_eq!(linux_session_type(None, false), LinuxSession::Unknown);
+    }
+
+    #[test]
+    fn linux_session_serializes_as_lowercase_enum() {
+        assert_eq!(
+            serde_json::to_string(&LinuxSession::X11).unwrap(),
+            "\"x11\""
+        );
+        assert_eq!(
+            serde_json::to_string(&LinuxSession::Wayland).unwrap(),
+            "\"wayland\""
+        );
+        assert_eq!(
+            serde_json::to_string(&LinuxSession::Unknown).unwrap(),
+            "\"unknown\""
+        );
+    }
+
+    #[test]
+    fn linux_overlay_limitation_names_the_session_and_never_claims_clean() {
+        for session in [
+            LinuxSession::X11,
+            LinuxSession::Wayland,
+            LinuxSession::Unknown,
+        ] {
+            assert!(linux_overlay_limitation(session).contains("not a clean result"));
+        }
+        assert!(linux_overlay_limitation(LinuxSession::Wayland).contains("Wayland"));
+        assert!(linux_overlay_limitation(LinuxSession::X11).contains("X11"));
+    }
 
     fn executable(signature: Signature) -> Executable {
         Executable {
