@@ -86,6 +86,9 @@ pub struct Reply {
     pub authorized_capabilities: Option<Vec<String>>,
     pub expires_at: Option<u64>,
     pub capabilities: Capabilities,
+    /// Linux desktop session (x11/wayland/unknown) for scans; omitted elsewhere. Not signed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_type: Option<probes::LinuxSession>,
     pub findings: Vec<Finding>,
     pub observed_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -128,6 +131,7 @@ fn base_reply() -> Reply {
         authorized_capabilities: Some(Vec::new()),
         expires_at: None,
         capabilities: probes::capabilities(),
+        session_type: None,
         findings: Vec::new(),
         observed_at: timestamp(),
         error: None,
@@ -464,6 +468,7 @@ impl Connection {
                 reply.preflight_id = Some(grant.payload.preflight_id.clone());
                 reply.assessment_slug = Some(grant.payload.assessment_slug.clone());
                 (reply.capabilities, reply.findings) = scan(&blocked);
+                reply.session_type = probes::session_type();
                 let (wall, now) = clock();
                 reply.observed_at = wall;
                 if !grant.current(wall, now) {
@@ -527,6 +532,7 @@ impl Connection {
                     );
                 }
                 (reply.capabilities, reply.findings) = scan(&blocked);
+                reply.session_type = probes::session_type();
                 let (wall, now) = clock();
                 reply.observed_at = wall;
                 // Do not release observations if the grant expired during a probe.

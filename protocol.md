@@ -308,6 +308,7 @@ All replies contain:
 - `authorizedCapabilities`: full set for current successful grant, otherwise [].
 - `sessionId`, `expiresAt`: accepted session and absolute expiry, otherwise null.
 - `capabilities`: processes/displays/overlays, each with `status` and `limitation`.
+- `sessionType` (Linux scans only, optional, unsigned): `x11`, `wayland` or `unknown`, from `XDG_SESSION_TYPE` then `WAYLAND_DISPLAY` (`DISPLAY` is ignored because XWayland sets it). Omitted on Windows/macOS; consumers must treat absence as not reported.
   Status: available / unsupported / error / notChecked.
 - `findings`: [] before authorization; authorized grouped findings contain id,
   category, label and optional processCount/displayCount/windowCount.

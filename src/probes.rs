@@ -972,7 +972,8 @@ pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>)
     (caps, findings)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum LinuxSession {
     X11,
     Wayland,
@@ -1001,6 +1002,21 @@ pub fn linux_overlay_limitation(session: LinuxSession) -> &'static str {
         LinuxSession::Wayland => "Overlay windows are not observable in a Linux Wayland session; this is not a clean result.",
         LinuxSession::X11 => "Overlay windows are not read yet in a Linux X11 session; this is not a clean result.",
         LinuxSession::Unknown => "Overlay windows are not observable on Linux (desktop session type unknown); this is not a clean result.",
+    }
+}
+
+/// Desktop session type for the preflight reply; `None` off Linux so other platforms omit it.
+pub fn session_type() -> Option<LinuxSession> {
+    #[cfg(target_os = "linux")]
+    {
+        Some(linux_session_type(
+            std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+            std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
     }
 }
 
@@ -1101,6 +1117,22 @@ mod tests {
             LinuxSession::Unknown
         );
         assert_eq!(linux_session_type(None, false), LinuxSession::Unknown);
+    }
+
+    #[test]
+    fn linux_session_serializes_as_lowercase_enum() {
+        assert_eq!(
+            serde_json::to_string(&LinuxSession::X11).unwrap(),
+            "\"x11\""
+        );
+        assert_eq!(
+            serde_json::to_string(&LinuxSession::Wayland).unwrap(),
+            "\"wayland\""
+        );
+        assert_eq!(
+            serde_json::to_string(&LinuxSession::Unknown).unwrap(),
+            "\"unknown\""
+        );
     }
 
     #[test]
