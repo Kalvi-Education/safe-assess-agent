@@ -93,6 +93,8 @@ pub fn capabilities() -> Capabilities {
     }
 }
 
+pub(crate) const CHROME_FOR_TESTING: &str = "Google Chrome for Testing";
+
 // Exact executable basenames, not substring matches against private paths.
 const APPLICATIONS: &[(&str, &str, &str, &[&str])] = &[
     ("anydesk", "remote-desktop", "AnyDesk", &["anydesk"]),
@@ -509,6 +511,12 @@ const APPLICATIONS: &[(&str, &str, &str, &[&str])] = &[
         "Browser automation driver",
         &["chromedriver", "geckodriver", "msedgedriver"],
     ),
+    (
+        "chrome-for-testing",
+        "editor",
+        CHROME_FOR_TESTING,
+        &["google chrome for testing", "com.google.chrome.for.testing"],
+    ),
 ];
 
 // Windows Authenticode signer / CompanyName, or macOS Developer Team ID, exact and
@@ -723,6 +731,20 @@ pub fn group_eligible<'a>(
         let eligible = eligible && !apple_platform(executable);
         if let Some(index) = eligible.then(|| catalog_index(name, executable)).flatten() {
             counts[index] += 1;
+            // The testing browser has its own actionable finding. Its short unsigned
+            // hint would otherwise be indistinguishable from its helper processes.
+            if APPLICATIONS[index].2 == CHROME_FOR_TESTING {
+                continue;
+            }
+        }
+        // Only skip background components. A standalone executable with the same
+        // name still goes through the unsigned and user-folder checks.
+        if !eligible
+            && (name.eq_ignore_ascii_case("chrome_crashpad_handler")
+                || name == "Google Chrome for Testing Helper"
+                || name.starts_with("Google Chrome for Testing Helper ("))
+        {
+            continue;
         }
         if let Some(executable) = executable.filter(|executable| !executable.is_self) {
             if executable.unverified() && !apple_platform(Some(executable)) {
@@ -1157,6 +1179,59 @@ mod tests {
             user_writable: false,
             is_self: false,
         }
+    }
+
+    #[test]
+    fn chrome_for_testing_is_one_restricted_app_without_its_helpers() {
+        let unsigned = executable(Signature::Unsigned);
+        let findings = group_eligible([
+            ("Google Chrome for Testing", Some(&unsigned), true),
+            ("Google Chrome for Testing Helper", Some(&unsigned), false),
+            (
+                "Google Chrome for Testing Helper (GPU)",
+                Some(&unsigned),
+                false,
+            ),
+            ("chrome_crashpad_handler", Some(&unsigned), false),
+            ("Google Chrome", None, true),
+        ]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].id, "application:chrome-for-testing");
+        assert_eq!(findings[0].label, "Google Chrome for Testing");
+        assert_eq!(findings[0].category, "editor");
+        assert_eq!(findings[0].process_count, Some(1));
+        assert!(findings[0].display_names.is_empty());
+    }
+
+    #[test]
+    fn testing_product_matches_without_treating_regular_chrome_as_testing() {
+        let mut testing = executable(Signature::Unknown);
+        testing.product_name = Some("Google Chrome for Testing".into());
+        assert_eq!(
+            catalog_entry("chrome.exe", Some(&testing)),
+            Some(("editor", "Google Chrome for Testing"))
+        );
+        assert_eq!(catalog_entry("chrome.exe", None), None);
+        assert_eq!(catalog_entry("Google Chrome for Testin", None), None);
+        assert_eq!(
+            catalog_entry("Google Chrome for Testing Helper", None),
+            None
+        );
+    }
+
+    #[test]
+    fn crashpad_helper_does_not_hide_unrelated_or_high_risk_findings() {
+        let mut unsigned = executable(Signature::Unsigned);
+        let findings = group_eligible([
+            ("chrome_crashpad_handler", Some(&unsigned), false),
+            ("OtherHelper", Some(&unsigned), false),
+        ]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].display_names, ["OtherHelper"]);
+        assert_eq!(findings[0].process_count, Some(1));
+        unsigned.user_writable = true;
+        let spoof = group_eligible([("chrome_crashpad_handler", Some(&unsigned), true)]);
+        assert!(spoof.iter().any(|f| f.id == HIGH_RISK_ID));
     }
 
     #[test]
