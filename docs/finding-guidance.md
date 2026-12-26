@@ -30,6 +30,16 @@ Names remain only in the consented browser UI. The API still receives minimized
 categories and labels; no new stored fields, logging of names, network calls or
 database migrations are required.
 
+## Chrome for Testing
+
+The main Google Chrome for Testing executable has a separate restricted finding
+(`application:chrome-for-testing`, category `editor`). The student sees the full
+product name under Browser automation. A shortened name in an unsigned-program
+hint cannot identify the browser or authorize a close. Background Crashpad and
+testing browser helpers are omitted from the unsigned and user-folder groups
+when the native process check identifies them as background components. Ordinary
+Chrome and the assessment browser's process tree keep their close protections.
+
 ## macOS system overlays
 
 CoreGraphics supplies the owning PID, layer and sharing metadata. Ownership is
