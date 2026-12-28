@@ -286,6 +286,7 @@ pub fn apply(
                 process_count: None,
                 display_count: None,
                 window_count: Some(count),
+                processes: Vec::new(),
             });
         }
     }

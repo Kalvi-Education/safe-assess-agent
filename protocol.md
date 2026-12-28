@@ -468,3 +468,21 @@ preserving partial findings rather than returning clean.
 accept/preserve it, show exact labels and manual instructions, and exclude it
 from automatic close grants before packaging/rollout. See the
 [integration gate and verification](docs/macos-system-apps.md).
+
+## Unreleased: flagged process list and autostart source (receiver update optional)
+
+Preflight replies (only) add an optional `processes` array to the unverified findings only
+(`executable:unsigned`, `executable:user-writable-path`, `executable:unsigned-user-folder`);
+signed catalog apps are already named and never carry PIDs. Up to 10 entries of
+`{ name, pid, autostart? }`. `name` is the same sanitized short name as `displayNames`;
+`pid` lets the student end the process in Task Manager / Activity Monitor or with
+`taskkill /PID` / `kill`; `autostart` is a fixed label for where the same executable path is
+registered to start again (Windows: HKCU/HKLM `Run`/`RunOnce`, Startup folders; macOS:
+LaunchAgents/LaunchDaemons; Linux: XDG autostart, systemd unit files). Entry text and paths
+never leave the agent. The field is cleared from `check`/`close` replies and is not part of the
+signed result, so the signed bytes and HIBu validation are unchanged; older receivers ignore it.
+
+Windows signature classification now matches `Get-AuthenticodeSignature`: a present but
+untrusted signature (bad digest, untrusted root, expired, revoked, explicitly distrusted) is
+`Unsigned`; I/O, access-denied and other verifier failures are `Unknown` (never counted).
+Catalog lookups try SHA-256 then SHA-1 catalogs so inbox OS binaries are not miscounted.

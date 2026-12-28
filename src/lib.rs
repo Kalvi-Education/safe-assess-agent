@@ -1,5 +1,6 @@
 pub mod attestation;
 pub mod auth;
+pub mod autostart;
 pub mod close;
 #[cfg(target_os = "linux")]
 mod device_key_linux;
@@ -573,6 +574,7 @@ impl Connection {
         if request.command != "preflight" {
             for finding in &mut reply.findings {
                 finding.display_names.clear();
+                finding.processes.clear();
             }
         }
         let (challenge, instance) = (ctx.challenge.clone(), ctx.instance_id.clone());

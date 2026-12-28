@@ -65,6 +65,7 @@ impl App {
             process_count,
             display_count: None,
             window_count,
+            processes: Vec::new(),
         }
     }
 }
