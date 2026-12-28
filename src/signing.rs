@@ -188,6 +188,46 @@ mod linux_impl {
     }
 }
 
+/// A signature is present but not trustworthy, matching `Get-AuthenticodeSignature`
+/// statuses HashMismatch / NotTrusted / UnknownError-for-cert. Any other failure (I/O, access
+/// denied, sharing violation, out of memory) means "could not verify" and is `Unknown`, so
+/// transient errors never inflate the unsigned count.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn untrusted_signature(code: u32) -> bool {
+    matches!(
+        code,
+        0x8009_6010 // TRUST_E_BAD_DIGEST (tampered / hash mismatch)
+            | 0x800B_0109 // CERT_E_UNTRUSTEDROOT (self-signed / test cert)
+            | 0x800B_010A // CERT_E_CHAINING
+            | 0x800B_0111 // TRUST_E_EXPLICIT_DISTRUST
+            | 0x800B_0101 // CERT_E_EXPIRED (not timestamped)
+            | 0x800B_010C // CERT_E_REVOKED
+            | 0x800B_0004 // TRUST_E_SUBJECT_NOT_TRUSTED
+            | 0x8009_6004 // TRUST_E_NO_SIGNER_CERT
+            | 0x8009_6019 // TRUST_E_BASIC_CONSTRAINTS
+            | 0x800B_0110 // CERT_E_WRONG_USAGE
+            | 0x800B_0112 // CERT_E_UNTRUSTEDCA
+    )
+}
+
+#[cfg(test)]
+mod untrusted_signature_tests {
+    use super::untrusted_signature;
+
+    #[test]
+    fn only_listed_verifier_codes_count_as_unsigned() {
+        // A present but untrusted signature (self-signed / test root) is unsigned.
+        assert!(untrusted_signature(0x800B_0109));
+        assert!(untrusted_signature(0x8009_6010));
+        // Transient verifier failures are Unknown, never unsigned.
+        assert!(!untrusted_signature(0x8007_0020)); // ERROR_SHARING_VIOLATION
+        assert!(!untrusted_signature(0x8007_0005)); // E_ACCESSDENIED
+        assert!(!untrusted_signature(0x8007_000E)); // E_OUTOFMEMORY
+                                                    // No embedded signature is handled separately (catalog lookup), not as untrusted.
+        assert!(!untrusted_signature(0x800B_0100));
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod windows_impl {
     use super::{user_writable, Executable, Signature};
@@ -231,26 +271,7 @@ mod windows_impl {
     // no embedded signature, so the image may still be catalog-signed (most OS files).
     const NO_EMBEDDED_SIGNATURE: [u32; 3] = [0x800B_0100, 0x800B_0003, 0x800B_0001];
 
-    /// A signature is present but not trustworthy, matching `Get-AuthenticodeSignature`
-    /// statuses HashMismatch / NotTrusted / UnknownError-for-cert. Any other failure (I/O, access
-    /// denied, sharing violation, out of memory) means "could not verify" and is `Unknown`, so
-    /// transient errors never inflate the unsigned count.
-    pub(crate) fn untrusted_signature(code: u32) -> bool {
-        matches!(
-            code,
-            0x8009_6010 // TRUST_E_BAD_DIGEST (tampered / hash mismatch)
-                | 0x800B_0109 // CERT_E_UNTRUSTEDROOT (self-signed / test cert)
-                | 0x800B_010A // CERT_E_CHAINING
-                | 0x800B_0111 // TRUST_E_EXPLICIT_DISTRUST
-                | 0x800B_0101 // CERT_E_EXPIRED (not timestamped)
-                | 0x800B_010C // CERT_E_REVOKED
-                | 0x800B_0004 // TRUST_E_SUBJECT_NOT_TRUSTED
-                | 0x8009_6004 // TRUST_E_NO_SIGNER_CERT
-                | 0x8009_6019 // TRUST_E_BASIC_CONSTRAINTS
-                | 0x800B_0110 // CERT_E_WRONG_USAGE
-                | 0x800B_0112 // CERT_E_UNTRUSTEDCA
-        )
-    }
+    use super::untrusted_signature;
 
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(Some(0)).collect()

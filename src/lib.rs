@@ -328,13 +328,20 @@ impl Default for Connection {
 
 impl Connection {
     pub fn handle_request(&mut self, bytes: &[u8]) -> Reply {
-        self.handle_with_probe(bytes, probes::scan)
+        self.handle_with_probe(bytes, |blocked, preflight| {
+            if preflight {
+                probes::scan_preflight(blocked)
+            } else {
+                probes::scan(blocked)
+            }
+        })
     }
 
     fn handle_with_probe(
         &mut self,
         bytes: &[u8],
-        scan: impl FnOnce(&[auth::BlockedApp]) -> (Capabilities, Vec<Finding>),
+        // `true` for preflight, the only reply that keeps PIDs and autostart sources.
+        scan: impl FnOnce(&[auth::BlockedApp], bool) -> (Capabilities, Vec<Finding>),
     ) -> Reply {
         self.handle_with_clock(bytes, scan, || (timestamp(), Instant::now()))
     }
@@ -342,7 +349,8 @@ impl Connection {
     fn handle_with_clock(
         &mut self,
         bytes: &[u8],
-        scan: impl FnOnce(&[auth::BlockedApp]) -> (Capabilities, Vec<Finding>),
+        // `true` for preflight, the only reply that keeps PIDs and autostart sources.
+        scan: impl FnOnce(&[auth::BlockedApp], bool) -> (Capabilities, Vec<Finding>),
         mut clock: impl FnMut() -> (u64, Instant),
     ) -> Reply {
         let mut reply = base_reply();
@@ -468,7 +476,7 @@ impl Connection {
                 reply.purpose = Some(auth::PREFLIGHT_PURPOSE);
                 reply.preflight_id = Some(grant.payload.preflight_id.clone());
                 reply.assessment_slug = Some(grant.payload.assessment_slug.clone());
-                (reply.capabilities, reply.findings) = scan(&blocked);
+                (reply.capabilities, reply.findings) = scan(&blocked, true);
                 reply.session_type = probes::session_type();
                 let (wall, now) = clock();
                 reply.observed_at = wall;
@@ -532,7 +540,7 @@ impl Connection {
                         "SafeAgent must be launched by Google Chrome.",
                     );
                 }
-                (reply.capabilities, reply.findings) = scan(&blocked);
+                (reply.capabilities, reply.findings) = scan(&blocked, false);
                 reply.session_type = probes::session_type();
                 let (wall, now) = clock();
                 reply.observed_at = wall;

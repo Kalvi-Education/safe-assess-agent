@@ -75,15 +75,19 @@ pub fn utf16le(bytes: &[u8]) -> Vec<u16> {
         .collect()
 }
 
+/// Per-directory and per-file read caps: autostart folders are small on honest machines.
+pub const MAX_FILES_PER_DIR: usize = 200;
+pub const MAX_FILE_BYTES: u64 = 64 * 1024;
+
 /// Entries from every regular file in `dir` (non-recursive), up to a bounded size each.
 #[allow(dead_code)]
 fn files_in(dir: &std::path::Path, source: &'static str, entries: &mut Vec<Entry>) {
     let Ok(listing) = std::fs::read_dir(dir) else {
         return;
     };
-    for item in listing.flatten().take(500) {
+    for item in listing.flatten().take(MAX_FILES_PER_DIR) {
         let path = item.path();
-        if !path.is_file() || item.metadata().map_or(true, |m| m.len() > 512 * 1024) {
+        if !path.is_file() || item.metadata().map_or(true, |m| m.len() > MAX_FILE_BYTES) {
             continue;
         }
         if let Ok(bytes) = std::fs::read(&path) {
@@ -315,6 +319,29 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_at_most_the_capped_files_and_skips_large_ones() {
+        let dir =
+            std::env::temp_dir().join(format!("safeagent-autostart-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..MAX_FILES_PER_DIR + 25 {
+            std::fs::write(dir.join(format!("entry-{i}.desktop")), "Exec=/opt/tool").unwrap();
+        }
+        std::fs::write(
+            dir.join("big.desktop"),
+            vec![b'a'; MAX_FILE_BYTES as usize + 1],
+        )
+        .unwrap();
+        let mut entries = Vec::new();
+        files_in(&dir, "test", &mut entries);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(entries.len() <= MAX_FILES_PER_DIR);
+        assert!(entries
+            .iter()
+            .all(|entry| entry.text.len() <= 2 * MAX_FILE_BYTES as usize + 1));
+    }
 
     #[test]
     fn matches_full_path_case_and_separator_insensitively() {

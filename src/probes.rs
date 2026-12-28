@@ -1000,7 +1000,20 @@ pub fn policy_findings<'a>(
         .collect()
 }
 
+/// Check/close scan: no PIDs or autostart sources (they are cleared from those replies anyway).
 pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>) {
+    scan_with(blocked, false)
+}
+
+/// Preflight scan: also reads autostart locations so unverified programs carry their source.
+pub fn scan_preflight(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>) {
+    scan_with(blocked, true)
+}
+
+fn scan_with(
+    blocked: &[crate::auth::BlockedApp],
+    want_processes: bool,
+) -> (Capabilities, Vec<Finding>) {
     #[allow(unused_mut)]
     let mut caps = capabilities();
     #[allow(unused_mut)]
@@ -1032,7 +1045,9 @@ pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>)
                 .process(sysinfo::Pid::from_u32(std::process::id()))
                 .and_then(|process| process.user_id())
                 .cloned();
-            let autostart = crate::autostart::Index::scan();
+            // Built lazily on the first unverified program, and only for preflight: a clean
+            // machine and every Check skip the autostart reads entirely.
+            let mut autostart: Option<crate::autostart::Index> = None;
             let identities: Vec<_> = system
                 .processes()
                 .iter()
@@ -1045,9 +1060,13 @@ pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>)
                     // `process.exe()` can be argv-relative on macOS.
                     let started_by = executable
                         .as_deref()
-                        .filter(|e| e.unverified() || e.user_writable)
+                        .filter(|e| want_processes && (e.unverified() || e.user_writable))
                         .and_then(|_| crate::signing::full_image_path(pid.as_u32()))
-                        .and_then(|exe| autostart.source_for(&exe));
+                        .and_then(|exe| {
+                            autostart
+                                .get_or_insert_with(crate::autostart::Index::scan)
+                                .source_for(&exe)
+                        });
                     #[cfg(target_os = "macos")]
                     system_apps.observe(
                         process.exe().and_then(std::path::Path::to_str),
