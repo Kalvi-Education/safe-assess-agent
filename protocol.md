@@ -468,3 +468,28 @@ preserving partial findings rather than returning clean.
 accept/preserve it, show exact labels and manual instructions, and exclude it
 from automatic close grants before packaging/rollout. See the
 [integration gate and verification](docs/macos-system-apps.md).
+
+## Unreleased: flagged process list and autostart source (receiver update optional)
+
+Preflight replies (only) add an optional `processes` array to the unverified findings only
+(`executable:unsigned`, `executable:user-writable-path`, `executable:unsigned-user-folder`);
+signed catalog apps are already named and never carry PIDs. Up to 10 entries of
+`{ name, pid, autostart? }`. `name` is the same sanitized short name as `displayNames`;
+`pid` lets the student end the process in Task Manager / Activity Monitor or with
+`taskkill /PID` / `kill`; `autostart` is a fixed label for where the same executable path is
+registered to start again (Windows: HKCU/HKLM `Run`/`RunOnce`, Startup folders; macOS:
+LaunchAgents/LaunchDaemons; Linux: XDG autostart, systemd unit files). Entry text and paths
+never leave the agent. `autostart` absent means no entry was found in the locations listed
+above. It does not mean the program cannot start again: Task Scheduler, Windows services,
+macOS Login Items / SMAppService, cron and systemd `*.wants` links are not read, so receivers
+must not show an absent value as "does not restart". Autostart locations are read only for
+preflight, and only once an unverified program is found (at most 200 files of up to 64 KB per
+directory). The field is cleared from `check`/`close` replies and is not part of the
+signed result, so the signed bytes and HIBu validation are unchanged; older receivers ignore it.
+
+Windows signature classification now matches `Get-AuthenticodeSignature`: a present but
+untrusted signature (bad digest, untrusted root, expired, revoked, explicitly distrusted) is
+`Unsigned`; I/O, access-denied and other verifier failures are `Unknown` (never counted).
+Verifier codes outside the untrusted list are `Unknown`, which is fail-open for malformed
+signatures: an unlisted code is never counted as unsigned.
+Catalog lookups try SHA-256 then SHA-1 catalogs so inbox OS binaries are not miscounted.
