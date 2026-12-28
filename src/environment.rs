@@ -47,6 +47,7 @@ pub fn finding(virtual_machine: bool) -> Option<Finding> {
         process_count: None,
         display_count: None,
         window_count: None,
+        processes: Vec::new(),
     })
 }
 

@@ -532,7 +532,7 @@ mod tests {
         request["command"] = json!("close");
         let bytes = serde_json::to_vec(&request).unwrap();
         let reply =
-            connection.handle_with_clock(&bytes, |_| panic!("close scanned"), || (1000, now));
+            connection.handle_with_clock(&bytes, |_, _| panic!("close scanned"), || (1000, now));
         assert!(reply.ok, "{:?}", reply.error);
         assert_eq!(reply.purpose, Some(CLOSE_PURPOSE));
         assert_eq!(
@@ -557,7 +557,7 @@ mod tests {
             request["command"] = json!(command);
             let reply = connection.handle_with_clock(
                 &serde_json::to_vec(&request).unwrap(),
-                |_| panic!("reused"),
+                |_, _| panic!("reused"),
                 || (1000, now),
             );
             assert_eq!(reply.error.unwrap().code, "CHALLENGE_REUSED");
@@ -575,7 +575,7 @@ mod tests {
         let request = serde_json::to_vec(&preflight_request(&key, &payload)).unwrap();
         let reply = connection.handle_with_clock(
             &request,
-            |_| panic!("untrusted parent scanned"),
+            |_, _| panic!("untrusted parent scanned"),
             || (1000, now),
         );
         assert_eq!(reply.error.as_ref().unwrap().code, "UNTRUSTED_PARENT");
@@ -588,7 +588,7 @@ mod tests {
         connection.attest = crate::tests_support::trusted();
         let reply = connection.handle_with_clock(
             &request,
-            |_| (crate::probes::capabilities(), vec![]),
+            |_, _| (crate::probes::capabilities(), vec![]),
             || (1000, now),
         );
         assert_eq!(reply.error.as_ref().map(|e| e.code), None);
@@ -606,7 +606,7 @@ mod tests {
             "authorization":sign(&key, &serde_json::to_vec(&payload).unwrap())});
         let reply = connection.handle_with_clock(
             &serde_json::to_vec(&request).unwrap(),
-            |_| panic!("scanned"),
+            |_, _| panic!("scanned"),
             || (1000, Instant::now()),
         );
         assert_eq!(reply.error.as_ref().unwrap().code, "UNTRUSTED_PARENT");
@@ -625,7 +625,9 @@ mod tests {
         let request = serde_json::to_vec(&preflight_request(&key, &payload)).unwrap();
         let reply = connection.handle_with_clock(
             &request,
-            |_| {
+            |_, preflight| {
+                // Preflight is the only command that reads autostart locations.
+                assert!(preflight);
                 let mut caps = crate::probes::capabilities();
                 for cap in [&mut caps.processes, &mut caps.displays, &mut caps.overlays] {
                     cap.status = crate::probes::Status::Available;
@@ -679,7 +681,7 @@ mod tests {
         let request = serde_json::to_vec(&preflight_request(&key, &payload)).unwrap();
         let reply = connection.handle_with_clock(
             &request,
-            |_| {
+            |_, _| {
                 let mut caps = crate::probes::capabilities();
                 caps.displays.status = crate::probes::Status::Error;
                 (caps, vec![])
@@ -711,7 +713,7 @@ mod tests {
             let request = serde_json::to_vec(&preflight_request(&key, &payload)).unwrap();
             let reply = connection.handle_with_clock(
                 &request,
-                |_| (crate::probes::capabilities(), vec![]),
+                |_, _| (crate::probes::capabilities(), vec![]),
                 || (1000, Instant::now()),
             );
             let bytes = URL_SAFE_NO_PAD
@@ -742,7 +744,7 @@ mod tests {
             connection
                 .handle_with_clock(
                     &serde_json::to_vec(&authorize).unwrap(),
-                    |_| panic!("scanned"),
+                    |_, _| panic!("scanned"),
                     || (1000, now)
                 )
                 .ok
@@ -754,7 +756,11 @@ mod tests {
         let signed_at = |connection: &mut crate::Connection, wall: u64| {
             let reply = connection.handle_with_clock(
                 &check,
-                |_| (crate::probes::capabilities(), vec![]),
+                |_, preflight| {
+                    // Checks never read autostart locations.
+                    assert!(!preflight);
+                    (crate::probes::capabilities(), vec![])
+                },
                 || (wall, now),
             );
             let bytes = URL_SAFE_NO_PAD
@@ -785,7 +791,7 @@ mod tests {
         let request = serde_json::to_vec(&preflight_request(&key, &payload)).unwrap();
         let reply = connection.handle_with_clock(
             &request,
-            |_| (crate::probes::capabilities(), vec![]),
+            |_, _| (crate::probes::capabilities(), vec![]),
             || (1000, Instant::now()),
         );
         assert!(reply.signed_result.is_none() && reply.result_signature.is_none());
@@ -806,7 +812,7 @@ mod tests {
             "requestId":"12345678-1234-4234-8234-123456789abc",
             "challenge":"correlation-only","command":"hello"}))
         .unwrap();
-        let reply = connection.handle_with_probe(&request, |_| panic!("hello scanned"));
+        let reply = connection.handle_with_probe(&request, |_, _| panic!("hello scanned"));
         assert!(
             reply.ok,
             "hello stays metadata-only even with an untrusted parent"
@@ -828,7 +834,7 @@ mod tests {
             let mut request = preflight_request(&key, &payload);
             let reply = connection.handle_with_clock(
                 &serde_json::to_vec(&request).unwrap(),
-                |_| {
+                |_, _| {
                     let mut caps = crate::probes::capabilities();
                     if failed {
                         caps.displays.status = crate::probes::Status::Error;
@@ -856,7 +862,7 @@ mod tests {
                 }
                 let reply = connection.handle_with_clock(
                     &serde_json::to_vec(&request).unwrap(),
-                    |_| panic!("reused preflight scanned"),
+                    |_, _| panic!("reused preflight scanned"),
                     || (1000, now),
                 );
                 assert_eq!(
@@ -1006,7 +1012,7 @@ mod tests {
             let mut times = [(issued, now), end].into_iter();
             let reply = connection.handle_with_clock(
                 &bytes,
-                |_| {
+                |_, _| {
                     (
                         crate::probes::capabilities(),
                         crate::probes::group_applications(["Discord.exe"]),
@@ -1022,7 +1028,7 @@ mod tests {
                 connection
                     .handle_with_clock(
                         &bytes,
-                        |_| panic!("expired preflight rescanned"),
+                        |_, _| panic!("expired preflight rescanned"),
                         || (1000, now)
                     )
                     .error
@@ -1230,7 +1236,7 @@ mod tests {
                 "requestId":"12345678-1234-4234-8234-123456789abc",
                 "challenge":"correlation-only","command":"hello"}))
             .unwrap();
-            let reply = connection.handle_with_probe(&request, |_| panic!("hello scanned"));
+            let reply = connection.handle_with_probe(&request, |_, _| panic!("hello scanned"));
             assert!(reply.ok);
             assert_eq!(reply.auth_readiness, Some("AUTH_CONFIG_INVALID"));
             assert!(reply.findings.is_empty());
@@ -1266,7 +1272,7 @@ mod tests {
             let mut times = [(1000, now), expired].into_iter();
             let reply = connection.handle_with_clock(
                 &request,
-                |_| {
+                |_, _| {
                     let findings = crate::probes::group_applications(["Discord.exe"]);
                     assert!(!findings.is_empty());
                     (crate::probes::capabilities(), findings)
@@ -1280,7 +1286,7 @@ mod tests {
             assert!(reply.expires_at.is_none());
             let reply = connection.handle_with_clock(
                 &request,
-                |_| panic!("expired grant scanned"),
+                |_, _| panic!("expired grant scanned"),
                 || expired,
             );
             assert_eq!(reply.error.unwrap().code, "UNAUTHORIZED");
@@ -1314,7 +1320,7 @@ mod tests {
             let mut times = [(1000, now), (1001, now), expired].into_iter();
             let reply = connection.handle_with_clock(
                 &request,
-                |_| {
+                |_, _| {
                     let mut capabilities = crate::probes::capabilities();
                     capabilities.processes.status = crate::probes::Status::Available;
                     capabilities.displays.status = crate::probes::Status::Available;
@@ -1367,7 +1373,7 @@ mod tests {
                 other
                     .handle_with_clock(
                         &request,
-                        |_| panic!("isolated connection scanned"),
+                        |_, _| panic!("isolated connection scanned"),
                         || (1000, now)
                     )
                     .error
@@ -1383,7 +1389,7 @@ mod tests {
                 first
                     .handle_with_clock(
                         &request,
-                        |_| (crate::probes::capabilities(), vec![]),
+                        |_, _| (crate::probes::capabilities(), vec![]),
                         || (1000, now)
                     )
                     .ok
@@ -1418,8 +1424,11 @@ mod tests {
         .unwrap();
         let now = Instant::now();
         for _ in 0..2 {
-            let reply =
-                connection.handle_with_clock(&request, |_| panic!("hello scanned"), || (1000, now));
+            let reply = connection.handle_with_clock(
+                &request,
+                |_, _| panic!("hello scanned"),
+                || (1000, now),
+            );
             assert_eq!(
                 reply.agent_instance_id.as_deref(),
                 payload["agentInstanceId"].as_str()
@@ -1458,7 +1467,7 @@ mod tests {
         let grant_deadline = ctx.grant.as_ref().unwrap().1;
         let reply = connection.handle_with_clock(
             &request,
-            |_| panic!("authorized hello scanned"),
+            |_, _| panic!("authorized hello scanned"),
             || (1001, now),
         );
         assert_eq!(reply.auth_state.as_deref(), Some("authorized"));
@@ -1479,7 +1488,7 @@ mod tests {
             attest: crate::tests_support::trusted(),
         };
         let mut request = json!({"protocolVersion":2,"requestId":"12345678-1234-4234-8234-123456789abc","challenge":"correlation-only","command":"check"});
-        let reply = connection.handle_with_probe(&serde_json::to_vec(&request).unwrap(), |_| {
+        let reply = connection.handle_with_probe(&serde_json::to_vec(&request).unwrap(), |_, _| {
             panic!("unauthorized probe")
         });
         assert_eq!(reply.error.unwrap().code, "UNAUTHORIZED");
@@ -1493,7 +1502,7 @@ mod tests {
         );
         request["command"] = json!("check");
         request.as_object_mut().unwrap().remove("authorization");
-        let reply = connection.handle_with_probe(&serde_json::to_vec(&request).unwrap(), |_| {
+        let reply = connection.handle_with_probe(&serde_json::to_vec(&request).unwrap(), |_, _| {
             (crate::probes::capabilities(), vec![])
         });
         assert!(reply.ok);
@@ -1571,7 +1580,7 @@ mod tests {
             "command":"hello","challenge":challenge});
         let reply = connection.handle_with_clock(
             &serde_json::to_vec(&hello).unwrap(),
-            |_| panic!("hello scanned"),
+            |_, _| panic!("hello scanned"),
             || (2000, Instant::now()),
         );
         assert!(reply.policy_support.is_some());
@@ -1581,7 +1590,7 @@ mod tests {
         close["policy"] = serde_json::to_value(&policy).unwrap();
         let reply = connection.handle_with_clock(
             &serde_json::to_vec(&close).unwrap(),
-            |_| panic!("close scanned"),
+            |_, _| panic!("close scanned"),
             || (2000, Instant::now()),
         );
         assert_eq!(reply.error.unwrap().code, "INVALID_REQUEST");

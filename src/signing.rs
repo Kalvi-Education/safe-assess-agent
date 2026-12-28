@@ -58,6 +58,25 @@ pub fn user_writable(path: &str, profile: Option<&str>, temp: Option<&str>) -> b
 #[cfg(target_os = "windows")]
 pub use windows_impl::{image_path, Identifier};
 
+/// Absolute image path of a live process from the OS (never argv), for autostart matching.
+pub fn full_image_path(pid: u32) -> Option<String> {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    return image_path(pid);
+    #[cfg(target_os = "linux")]
+    return std::fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .map(|path| {
+            path.to_string_lossy()
+                .trim_end_matches(" (deleted)")
+                .to_owned()
+        });
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub use macos_impl::Identifier;
 
@@ -169,6 +188,46 @@ mod linux_impl {
     }
 }
 
+/// A signature is present but not trustworthy, matching `Get-AuthenticodeSignature`
+/// statuses HashMismatch / NotTrusted / UnknownError-for-cert. Any other failure (I/O, access
+/// denied, sharing violation, out of memory) means "could not verify" and is `Unknown`, so
+/// transient errors never inflate the unsigned count.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn untrusted_signature(code: u32) -> bool {
+    matches!(
+        code,
+        0x8009_6010 // TRUST_E_BAD_DIGEST (tampered / hash mismatch)
+            | 0x800B_0109 // CERT_E_UNTRUSTEDROOT (self-signed / test cert)
+            | 0x800B_010A // CERT_E_CHAINING
+            | 0x800B_0111 // TRUST_E_EXPLICIT_DISTRUST
+            | 0x800B_0101 // CERT_E_EXPIRED (not timestamped)
+            | 0x800B_010C // CERT_E_REVOKED
+            | 0x800B_0004 // TRUST_E_SUBJECT_NOT_TRUSTED
+            | 0x8009_6004 // TRUST_E_NO_SIGNER_CERT
+            | 0x8009_6019 // TRUST_E_BASIC_CONSTRAINTS
+            | 0x800B_0110 // CERT_E_WRONG_USAGE
+            | 0x800B_0112 // CERT_E_UNTRUSTEDCA
+    )
+}
+
+#[cfg(test)]
+mod untrusted_signature_tests {
+    use super::untrusted_signature;
+
+    #[test]
+    fn only_listed_verifier_codes_count_as_unsigned() {
+        // A present but untrusted signature (self-signed / test root) is unsigned.
+        assert!(untrusted_signature(0x800B_0109));
+        assert!(untrusted_signature(0x8009_6010));
+        // Transient verifier failures are Unknown, never unsigned.
+        assert!(!untrusted_signature(0x8007_0020)); // ERROR_SHARING_VIOLATION
+        assert!(!untrusted_signature(0x8007_0005)); // E_ACCESSDENIED
+        assert!(!untrusted_signature(0x8007_000E)); // E_OUTOFMEMORY
+                                                    // No embedded signature is handled separately (catalog lookup), not as untrusted.
+        assert!(!untrusted_signature(0x800B_0100));
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod windows_impl {
     use super::{user_writable, Executable, Signature};
@@ -184,7 +243,8 @@ mod windows_impl {
                         CryptCATAdminEnumCatalogFromHash, CryptCATAdminReleaseCatalogContext,
                         CryptCATAdminReleaseContext, CryptCATCatalogInfoFromContext, CATALOG_INFO,
                     },
-                    CertGetNameStringW, BCRYPT_SHA256_ALGORITHM, CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                    CertGetNameStringW, BCRYPT_SHA1_ALGORITHM, BCRYPT_SHA256_ALGORITHM,
+                    CERT_NAME_SIMPLE_DISPLAY_TYPE,
                 },
                 WinTrust::{
                     WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain,
@@ -211,13 +271,16 @@ mod windows_impl {
     // no embedded signature, so the image may still be catalog-signed (most OS files).
     const NO_EMBEDDED_SIGNATURE: [u32; 3] = [0x800B_0100, 0x800B_0003, 0x800B_0001];
 
+    use super::untrusted_signature;
+
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(Some(0)).collect()
     }
 
     pub struct Identifier {
         by_path: HashMap<String, Rc<Executable>>,
-        catalog_admin: Option<isize>,
+        /// SHA-256 then SHA-1 catalog contexts: older and many inbox catalogs are SHA-1 only.
+        catalog_admins: Vec<isize>,
         self_path: Option<String>,
         profile: Option<String>,
         temp: Option<String>,
@@ -225,15 +288,18 @@ mod windows_impl {
 
     impl Default for Identifier {
         fn default() -> Self {
-            let mut admin = 0isize;
-            let catalog_admin = unsafe {
-                CryptCATAdminAcquireContext2(&mut admin, None, BCRYPT_SHA256_ALGORITHM, None, 0)
-            }
-            .ok()
-            .map(|_| admin);
+            let catalog_admins = [BCRYPT_SHA256_ALGORITHM, BCRYPT_SHA1_ALGORITHM]
+                .into_iter()
+                .filter_map(|algorithm| {
+                    let mut admin = 0isize;
+                    unsafe { CryptCATAdminAcquireContext2(&mut admin, None, algorithm, None, 0) }
+                        .ok()
+                        .map(|_| admin)
+                })
+                .collect();
             Self {
                 by_path: HashMap::new(),
-                catalog_admin,
+                catalog_admins,
                 self_path: std::env::current_exe()
                     .ok()
                     .map(|path| path.to_string_lossy().to_ascii_lowercase()),
@@ -245,9 +311,9 @@ mod windows_impl {
 
     impl Drop for Identifier {
         fn drop(&mut self) {
-            if let Some(admin) = self.catalog_admin {
+            for admin in &self.catalog_admins {
                 unsafe {
-                    let _ = CryptCATAdminReleaseContext(admin, 0);
+                    let _ = CryptCATAdminReleaseContext(*admin, 0);
                 }
             }
         }
@@ -288,14 +354,28 @@ mod windows_impl {
             match verify(data) {
                 (0, signer) => Signature::Signed(signer.unwrap_or_default()),
                 (code, _) if NO_EMBEDDED_SIGNATURE.contains(&code) => self.catalog_signature(path),
-                _ => Signature::Unsigned,
+                (code, _) if untrusted_signature(code) => Signature::Unsigned,
+                _ => Signature::Unknown,
             }
         }
 
+        /// Not in any catalog (every context answered) is `Unsigned`; a failure is `Unknown`.
         fn catalog_signature(&self, path: &[u16]) -> Signature {
-            let Some(admin) = self.catalog_admin else {
+            if self.catalog_admins.is_empty() {
                 return Signature::Unknown;
-            };
+            }
+            let mut result = Signature::Unsigned;
+            for admin in &self.catalog_admins {
+                match self.catalog_signature_with(*admin, path) {
+                    Signature::Signed(signer) => return Signature::Signed(signer),
+                    Signature::Unknown => result = Signature::Unknown,
+                    Signature::Unsigned => {}
+                }
+            }
+            result
+        }
+
+        fn catalog_signature_with(&self, admin: isize, path: &[u16]) -> Signature {
             let Ok(handle) = (unsafe {
                 CreateFileW(
                     PCWSTR(path.as_ptr()),
@@ -362,7 +442,8 @@ mod windows_impl {
                 };
                 match verify(data) {
                     (0, signer) => Ok(Signature::Signed(signer.unwrap_or_default())),
-                    _ => Err(Signature::Unsigned),
+                    (code, _) if untrusted_signature(code) => Err(Signature::Unsigned),
+                    _ => Err(Signature::Unknown),
                 }
             })();
             unsafe {

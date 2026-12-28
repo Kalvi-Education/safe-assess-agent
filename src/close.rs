@@ -82,9 +82,11 @@ pub fn plan_with_policy<'a>(
                 continue;
             }
         }
-        // The high-risk group is closeable by its exact label, after the same protections above.
+        let catalog = crate::probes::catalog_entry(c.name, c.executable);
+        // The testing browser is reported under its own label, never the unsigned group.
         if let Some(pids) = c
             .executable
+            .filter(|_| !matches!(catalog, Some((_, crate::probes::CHROME_FOR_TESTING))))
             .filter(|e| crate::probes::high_risk_executable(e))
             .and_then(|_| plan.get_mut(crate::probes::HIGH_RISK_LABEL))
         {
@@ -121,7 +123,7 @@ pub fn plan_with_policy<'a>(
                 }
             }
         }
-        let Some((category, label)) = crate::probes::catalog_entry(c.name, c.executable) else {
+        let Some((category, label)) = catalog else {
             continue;
         };
         if !CLOSEABLE.contains(&category) {
@@ -336,6 +338,29 @@ mod tests {
             eligible: true,
             protected: false,
         }
+    }
+
+    #[test]
+    fn chrome_for_testing_close_is_scoped_to_the_requested_app() {
+        let mut downloaded = exe(Signature::Unsigned, false);
+        downloaded.user_writable = true;
+        let mut ancestor = cand(5, "Google Chrome for Testing", None);
+        ancestor.protected = true;
+        let mut other_user = cand(6, "Google Chrome for Testing", None);
+        other_user.same_user = false;
+        let selected = plan(
+            [
+                cand(1, "Google Chrome for Testing", Some(&downloaded)),
+                cand(2, "Google Chrome", None),
+                cand(3, "Google Chrome for Testing Helper", None),
+                cand(4, "chrome_crashpad_handler", None),
+                ancestor,
+                other_user,
+            ],
+            &labels(&["Google Chrome for Testing", crate::probes::HIGH_RISK_LABEL]),
+        );
+        assert_eq!(selected["Google Chrome for Testing"], [1]);
+        assert!(selected[crate::probes::HIGH_RISK_LABEL].is_empty());
     }
 
     #[test]

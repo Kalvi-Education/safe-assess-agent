@@ -37,11 +37,42 @@ pub struct Finding {
     pub display_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_count: Option<usize>,
+    /// Preflight-only, on-device display: matching processes with PID and autostart source so
+    /// the student can end them in Task Manager / Activity Monitor / `kill`. Not signed, and
+    /// cleared from every non-preflight reply like `display_names`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<ProcessRef>,
 }
 
+/// One running process behind a finding. No path, arguments or user data.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessRef {
+    pub name: String,
+    pub pid: u32,
+    /// Where the program is registered to start automatically (e.g. "Registry Run key (HKCU)").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub autostart: Option<String>,
+}
+
+/// Per-finding cap on listed processes.
+pub const MAX_PROCESSES: usize = 10;
+
 pub(crate) fn add_display_name(names: &mut Vec<String>, name: &str) {
-    if names.len() >= 5 || name.contains(['/', '\\']) {
+    if names.len() >= 5 {
         return;
+    }
+    if let Some(name) = clean_name(name) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+}
+
+/// Short, path-free, control-free process name; `None` when nothing displayable remains.
+pub(crate) fn clean_name(name: &str) -> Option<String> {
+    if name.contains(['/', '\\']) {
+        return None;
     }
     let name: String = name
         .chars()
@@ -51,12 +82,10 @@ pub(crate) fn add_display_name(names: &mut Vec<String>, name: &str) {
         .take(24)
         .collect();
     let name = name.trim();
-    if !name.is_empty() && !names.iter().any(|existing| existing == name) {
-        names.push(name.to_owned());
-    }
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
-const PROCESS_LIMITATION: &str = "Visible process names plus fixed-name remote-access service lookups and the Windows remote-session flag; exact catalog matches are not verified identities or evidence of active use. Hidden, renamed, inaccessible and browser-hosted applications may be missed; services that cannot be queried are not reported. No executable paths, arguments, PIDs, service inventory or full process inventory are returned.";
+const PROCESS_LIMITATION: &str = "Visible process names plus fixed-name remote-access service lookups and the Windows remote-session flag; exact catalog matches are not verified identities or evidence of active use. Hidden, renamed, inaccessible and browser-hosted applications may be missed; services that cannot be queried are not reported. Preflight replies list flagged processes by short name, PID and autostart location for on-device display; no executable paths, arguments, service inventory or full process inventory are returned.";
 const DISPLAY_LIMITATION: &str = "Active logical displays only; mirrors, virtual displays and physical monitors cannot be reliably distinguished. A single display does not exclude external capture.";
 
 pub fn capabilities() -> Capabilities {
@@ -92,6 +121,8 @@ pub fn capabilities() -> Capabilities {
         },
     }
 }
+
+pub(crate) const CHROME_FOR_TESTING: &str = "Google Chrome for Testing";
 
 // Exact executable basenames, not substring matches against private paths.
 const APPLICATIONS: &[(&str, &str, &str, &[&str])] = &[
@@ -509,6 +540,12 @@ const APPLICATIONS: &[(&str, &str, &str, &[&str])] = &[
         "Browser automation driver",
         &["chromedriver", "geckodriver", "msedgedriver"],
     ),
+    (
+        "chrome-for-testing",
+        "editor",
+        CHROME_FOR_TESTING,
+        &["google chrome for testing", "com.google.chrome.for.testing"],
+    ),
 ];
 
 // Windows Authenticode signer / CompanyName, or macOS Developer Team ID, exact and
@@ -715,29 +752,97 @@ pub fn group_processes<'a>(
 pub fn group_eligible<'a>(
     processes: impl IntoIterator<Item = (&'a str, Option<&'a Executable>, bool)>,
 ) -> Vec<Finding> {
+    group_detailed(
+        processes
+            .into_iter()
+            .map(|(name, executable, eligible)| Observed {
+                pid: None,
+                name,
+                executable,
+                eligible,
+                autostart: None,
+            }),
+    )
+}
+
+/// One live process as seen by `scan`, with the optional PID and autostart source that let the
+/// student end it manually and stop it coming back after a restart.
+#[derive(Clone, Copy)]
+pub struct Observed<'a> {
+    pub pid: Option<u32>,
+    pub name: &'a str,
+    pub executable: Option<&'a Executable>,
+    pub eligible: bool,
+    pub autostart: Option<&'a str>,
+}
+
+fn add_process(list: &mut Vec<ProcessRef>, process: &Observed) {
+    let Some(pid) = process.pid.filter(|pid| *pid != 0) else {
+        return;
+    };
+    if list.len() >= MAX_PROCESSES || list.iter().any(|p| p.pid == pid) {
+        return;
+    }
+    if let Some(name) = clean_name(process.name) {
+        list.push(ProcessRef {
+            name,
+            pid,
+            autostart: process.autostart.map(str::to_owned),
+        });
+    }
+}
+
+/// As `group_eligible`, also listing each flagged process (name, PID, autostart source).
+pub fn group_detailed<'a>(processes: impl IntoIterator<Item = Observed<'a>>) -> Vec<Finding> {
     let mut counts = [0usize; APPLICATIONS.len()];
     let (mut unsigned, mut user_writable, mut high_risk) = (0usize, 0usize, 0usize);
     let (mut unsigned_names, mut high_risk_names) = (Vec::new(), Vec::new());
     let mut user_writable_names = Vec::new();
-    for (name, executable, eligible) in processes {
+    // PIDs are listed only for unverified findings: signed catalog apps are already named.
+    let (mut unsigned_list, mut high_risk_list) = (Vec::new(), Vec::new());
+    let mut user_writable_list = Vec::new();
+    for process in processes {
+        let Observed {
+            name,
+            executable,
+            eligible,
+            ..
+        } = process;
         let eligible = eligible && !apple_platform(executable);
         if let Some(index) = eligible.then(|| catalog_index(name, executable)).flatten() {
             counts[index] += 1;
+            // The testing browser has its own actionable finding. Its short unsigned
+            // hint would otherwise be indistinguishable from its helper processes.
+            if APPLICATIONS[index].2 == CHROME_FOR_TESTING {
+                continue;
+            }
+        }
+        // Only skip background components. A standalone executable with the same
+        // name still goes through the unsigned and user-folder checks.
+        if !eligible
+            && (name.eq_ignore_ascii_case("chrome_crashpad_handler")
+                || name == "Google Chrome for Testing Helper"
+                || name.starts_with("Google Chrome for Testing Helper ("))
+        {
+            continue;
         }
         if let Some(executable) = executable.filter(|executable| !executable.is_self) {
             if executable.unverified() && !apple_platform(Some(executable)) {
                 unsigned += 1;
                 add_display_name(&mut unsigned_names, name);
+                add_process(&mut unsigned_list, &process);
             }
             if executable.user_writable && !verified_chrome(executable) {
                 user_writable += 1;
                 add_display_name(&mut user_writable_names, name);
+                add_process(&mut user_writable_list, &process);
             }
             // Same rule on every OS: an unsigned main program the student started from their own
             // Downloads/Desktop/Documents/Temp. Rare on honest machines, and always closeable.
             if eligible && high_risk_executable(executable) {
                 high_risk += 1;
                 add_display_name(&mut high_risk_names, name);
+                add_process(&mut high_risk_list, &process);
             }
         }
     }
@@ -753,23 +858,32 @@ pub fn group_eligible<'a>(
             process_count: Some(count),
             display_count: None,
             window_count: None,
+            processes: Vec::new(),
         })
         .collect();
     {
-        for (id, label, count, display_names) in [
+        for (id, label, count, display_names, processes) in [
             (
                 "executable:unsigned",
                 "Unsigned programs running",
                 unsigned,
                 unsigned_names,
+                unsigned_list,
             ),
             (
                 "executable:user-writable-path",
                 "Programs running from Downloads, Desktop, Documents or Temp",
                 user_writable,
                 user_writable_names,
+                user_writable_list,
             ),
-            (HIGH_RISK_ID, HIGH_RISK_LABEL, high_risk, high_risk_names),
+            (
+                HIGH_RISK_ID,
+                HIGH_RISK_LABEL,
+                high_risk,
+                high_risk_names,
+                high_risk_list,
+            ),
         ] {
             if count > 0 {
                 findings.push(Finding {
@@ -780,6 +894,7 @@ pub fn group_eligible<'a>(
                     process_count: Some(count),
                     display_count: None,
                     window_count: None,
+                    processes,
                 });
             }
         }
@@ -805,6 +920,7 @@ pub fn apply_display_result(
                     process_count: None,
                     display_count: Some(count),
                     window_count: None,
+                    processes: Vec::new(),
                 });
             }
         }
@@ -878,12 +994,26 @@ pub fn policy_findings<'a>(
                 process_count: Some(count),
                 display_count: None,
                 window_count: None,
+                processes: Vec::new(),
             })
         })
         .collect()
 }
 
+/// Check/close scan: no PIDs or autostart sources (they are cleared from those replies anyway).
 pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>) {
+    scan_with(blocked, false)
+}
+
+/// Preflight scan: also reads autostart locations so unverified programs carry their source.
+pub fn scan_preflight(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>) {
+    scan_with(blocked, true)
+}
+
+fn scan_with(
+    blocked: &[crate::auth::BlockedApp],
+    want_processes: bool,
+) -> (Capabilities, Vec<Finding>) {
     #[allow(unused_mut)]
     let mut caps = capabilities();
     #[allow(unused_mut)]
@@ -915,6 +1045,9 @@ pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>)
                 .process(sysinfo::Pid::from_u32(std::process::id()))
                 .and_then(|process| process.user_id())
                 .cloned();
+            // Built lazily on the first unverified program, and only for preflight: a clean
+            // machine and every Check skip the autostart reads entirely.
+            let mut autostart: Option<crate::autostart::Index> = None;
             let identities: Vec<_> = system
                 .processes()
                 .iter()
@@ -922,6 +1055,18 @@ pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>)
                     let name = process.name().to_str()?;
                     let eligible = catalog_eligible(process.exe());
                     let executable = identifier.identify(pid.as_u32());
+                    // Only unverified programs (unsigned or run from a user folder) carry an
+                    // autostart source, so only they pay for the full-path lookup.
+                    // `process.exe()` can be argv-relative on macOS.
+                    let started_by = executable
+                        .as_deref()
+                        .filter(|e| want_processes && (e.unverified() || e.user_writable))
+                        .and_then(|_| crate::signing::full_image_path(pid.as_u32()))
+                        .and_then(|exe| {
+                            autostart
+                                .get_or_insert_with(crate::autostart::Index::scan)
+                                .source_for(&exe)
+                        });
                     #[cfg(target_os = "macos")]
                     system_apps.observe(
                         process.exe().and_then(std::path::Path::to_str),
@@ -931,19 +1076,23 @@ pub fn scan(blocked: &[crate::auth::BlockedApp]) -> (Capabilities, Vec<Finding>)
                             .zip(process.user_id())
                             .map(|(me, user)| me == user),
                     );
-                    Some((name, executable, eligible))
+                    Some((pid.as_u32(), name, executable, eligible, started_by))
                 })
                 .collect();
-            findings = group_eligible(
-                identities
-                    .iter()
-                    .map(|(name, executable, eligible)| (*name, executable.as_deref(), *eligible)),
-            );
+            findings = group_detailed(identities.iter().map(
+                |(pid, name, executable, eligible, autostart)| Observed {
+                    pid: Some(*pid),
+                    name,
+                    executable: executable.as_deref(),
+                    eligible: *eligible,
+                    autostart: *autostart,
+                },
+            ));
             findings.extend(policy_findings(
                 blocked,
-                identities
-                    .iter()
-                    .map(|(name, executable, eligible)| (*name, executable.as_deref(), *eligible)),
+                identities.iter().map(|(_, name, executable, eligible, _)| {
+                    (*name, executable.as_deref(), *eligible)
+                }),
             ));
             #[cfg(target_os = "macos")]
             if crate::macos_apps::ENABLED {
@@ -1160,6 +1309,59 @@ mod tests {
     }
 
     #[test]
+    fn chrome_for_testing_is_one_restricted_app_without_its_helpers() {
+        let unsigned = executable(Signature::Unsigned);
+        let findings = group_eligible([
+            ("Google Chrome for Testing", Some(&unsigned), true),
+            ("Google Chrome for Testing Helper", Some(&unsigned), false),
+            (
+                "Google Chrome for Testing Helper (GPU)",
+                Some(&unsigned),
+                false,
+            ),
+            ("chrome_crashpad_handler", Some(&unsigned), false),
+            ("Google Chrome", None, true),
+        ]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].id, "application:chrome-for-testing");
+        assert_eq!(findings[0].label, "Google Chrome for Testing");
+        assert_eq!(findings[0].category, "editor");
+        assert_eq!(findings[0].process_count, Some(1));
+        assert!(findings[0].display_names.is_empty());
+    }
+
+    #[test]
+    fn testing_product_matches_without_treating_regular_chrome_as_testing() {
+        let mut testing = executable(Signature::Unknown);
+        testing.product_name = Some("Google Chrome for Testing".into());
+        assert_eq!(
+            catalog_entry("chrome.exe", Some(&testing)),
+            Some(("editor", "Google Chrome for Testing"))
+        );
+        assert_eq!(catalog_entry("chrome.exe", None), None);
+        assert_eq!(catalog_entry("Google Chrome for Testin", None), None);
+        assert_eq!(
+            catalog_entry("Google Chrome for Testing Helper", None),
+            None
+        );
+    }
+
+    #[test]
+    fn crashpad_helper_does_not_hide_unrelated_or_high_risk_findings() {
+        let mut unsigned = executable(Signature::Unsigned);
+        let findings = group_eligible([
+            ("chrome_crashpad_handler", Some(&unsigned), false),
+            ("OtherHelper", Some(&unsigned), false),
+        ]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].display_names, ["OtherHelper"]);
+        assert_eq!(findings[0].process_count, Some(1));
+        unsigned.user_writable = true;
+        let spoof = group_eligible([("chrome_crashpad_handler", Some(&unsigned), true)]);
+        assert!(spoof.iter().any(|f| f.id == HIGH_RISK_ID));
+    }
+
+    #[test]
     fn apple_platform_daemons_are_never_counted_unsigned() {
         // MobileDeviceUpdater & friends: valid Apple platform signatures must not
         // surface as "Unsigned programs running".
@@ -1215,5 +1417,117 @@ mod tests {
         assert!(findings
             .iter()
             .any(|f| f.id == "executable:user-writable-path"));
+    }
+
+    fn observed<'a>(
+        pid: u32,
+        name: &'a str,
+        executable: &'a Executable,
+        autostart: Option<&'a str>,
+    ) -> Observed<'a> {
+        Observed {
+            pid: Some(pid),
+            name,
+            executable: Some(executable),
+            eligible: true,
+            autostart,
+        }
+    }
+
+    #[test]
+    fn unsigned_findings_list_name_pid_and_autostart() {
+        let mut unsigned = executable(Signature::Unsigned);
+        unsigned.user_writable = true;
+        let signed = executable(Signature::Signed("Contoso Ltd".into()));
+        let findings = group_detailed([
+            observed(
+                4120,
+                "helper.exe",
+                &unsigned,
+                Some("Registry Run key (current user)"),
+            ),
+            observed(4188, "helper.exe", &unsigned, None),
+            observed(900, "Spotify.exe", &signed, None),
+        ]);
+        let find = |id: &str| findings.iter().find(|f| f.id == id).unwrap();
+        for id in ["executable:unsigned", HIGH_RISK_ID] {
+            let finding = find(id);
+            assert_eq!(finding.process_count, Some(2));
+            assert_eq!(
+                finding.processes,
+                [
+                    ProcessRef {
+                        name: "helper.exe".into(),
+                        pid: 4120,
+                        autostart: Some("Registry Run key (current user)".into()),
+                    },
+                    ProcessRef {
+                        name: "helper.exe".into(),
+                        pid: 4188,
+                        autostart: None,
+                    },
+                ]
+            );
+            // Display names stay deduplicated.
+            assert_eq!(finding.display_names, ["helper.exe"]);
+        }
+        assert!(findings
+            .iter()
+            .all(|f| f.processes.iter().all(|p| p.pid != 900)));
+        // Signed program in a user folder: an unverified finding, so it lists its PID too.
+        let mut signed_download = executable(Signature::Signed("Contoso Ltd".into()));
+        signed_download.user_writable = true;
+        let findings = group_detailed([observed(
+            31,
+            "setup.exe",
+            &signed_download,
+            Some("Startup folder (current user)"),
+        )]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].id, "executable:user-writable-path");
+        assert_eq!(
+            findings[0].processes,
+            [ProcessRef {
+                name: "setup.exe".into(),
+                pid: 31,
+                autostart: Some("Startup folder (current user)".into()),
+            }]
+        );
+    }
+
+    #[test]
+    fn only_unsigned_findings_list_pids_and_lists_are_bounded() {
+        let unsigned = executable(Signature::Unsigned);
+        let names: Vec<String> = (0..15).map(|i| format!("tool{i}.exe")).collect();
+        let mut rows: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| observed(100 + i as u32, name, &unsigned, None))
+            .collect();
+        rows.push(observed(77, "AnyDesk.exe", &unsigned, None));
+        let findings = group_detailed(rows);
+        let anydesk = findings
+            .iter()
+            .find(|f| f.id == "application:anydesk")
+            .unwrap();
+        assert!(anydesk.processes.is_empty());
+        let unsigned = findings
+            .iter()
+            .find(|f| f.id == "executable:unsigned")
+            .unwrap();
+        assert_eq!(unsigned.process_count, Some(16));
+        assert_eq!(unsigned.processes.len(), MAX_PROCESSES);
+    }
+
+    #[test]
+    fn pidless_rows_and_path_names_are_not_listed() {
+        let unsigned = executable(Signature::Unsigned);
+        let findings = group_eligible([("a.exe", Some(&unsigned), true)]);
+        assert!(findings[0].processes.is_empty());
+        let findings = group_detailed([observed(5, "C:\\x\\a.exe", &unsigned, None)]);
+        assert!(findings[0].processes.is_empty());
+        let json =
+            serde_json::to_value(group_eligible([("a.exe", Some(&unsigned), true)])).unwrap();
+        assert!(json[0].get("processes").is_none());
     }
 }

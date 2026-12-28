@@ -93,6 +93,7 @@ impl Observations {
                 process_count: None,
                 display_count: None,
                 window_count: None,
+                processes: Vec::new(),
             })
         };
         if self.remote_session == Some(true) {
