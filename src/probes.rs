@@ -760,6 +760,7 @@ pub fn group_eligible<'a>(
                 name,
                 executable,
                 eligible,
+                verified_background_package: false,
                 autostart: None,
             }),
     )
@@ -773,6 +774,8 @@ pub struct Observed<'a> {
     pub name: &'a str,
     pub executable: Option<&'a Executable>,
     pub eligible: bool,
+    /// A verified background package exception applies only to the generic unsigned finding.
+    pub verified_background_package: bool,
     pub autostart: Option<&'a str>,
 }
 
@@ -827,7 +830,10 @@ pub fn group_detailed<'a>(processes: impl IntoIterator<Item = Observed<'a>>) -> 
             continue;
         }
         if let Some(executable) = executable.filter(|executable| !executable.is_self) {
-            if executable.unverified() && !apple_platform(Some(executable)) {
+            if executable.unverified()
+                && (!process.verified_background_package || executable.user_writable)
+                && !apple_platform(Some(executable))
+            {
                 unsigned += 1;
                 add_display_name(&mut unsigned_names, name);
                 add_process(&mut unsigned_list, &process);
@@ -1054,13 +1060,22 @@ fn scan_with(
                 .filter_map(|(pid, process)| {
                     let name = process.name().to_str()?;
                     let eligible = catalog_eligible(process.exe());
-                    let executable = identifier.identify(pid.as_u32());
+                    #[cfg(any(windows, target_os = "linux"))]
+                    let (executable, verified_background_package) =
+                        identifier.identify_for_scan(pid.as_u32());
+                    #[cfg(not(any(windows, target_os = "linux")))]
+                    let (executable, verified_background_package) =
+                        (identifier.identify(pid.as_u32()), false);
                     // Only unverified programs (unsigned or run from a user folder) carry an
                     // autostart source, so only they pay for the full-path lookup.
                     // `process.exe()` can be argv-relative on macOS.
                     let started_by = executable
                         .as_deref()
-                        .filter(|e| want_processes && (e.unverified() || e.user_writable))
+                        .filter(|e| {
+                            want_processes
+                                && ((e.unverified() && !verified_background_package)
+                                    || e.user_writable)
+                        })
                         .and_then(|_| crate::signing::full_image_path(pid.as_u32()))
                         .and_then(|exe| {
                             autostart
@@ -1076,23 +1091,32 @@ fn scan_with(
                             .zip(process.user_id())
                             .map(|(me, user)| me == user),
                     );
-                    Some((pid.as_u32(), name, executable, eligible, started_by))
+                    Some((
+                        pid.as_u32(),
+                        name,
+                        executable,
+                        eligible,
+                        verified_background_package,
+                        started_by,
+                    ))
                 })
                 .collect();
-            findings = group_detailed(identities.iter().map(
-                |(pid, name, executable, eligible, autostart)| Observed {
-                    pid: Some(*pid),
-                    name,
-                    executable: executable.as_deref(),
-                    eligible: *eligible,
-                    autostart: *autostart,
+            let observed = identities.iter().map(
+                |(pid, name, executable, eligible, verified_background_package, autostart)| {
+                    Observed {
+                        pid: Some(*pid),
+                        name,
+                        executable: executable.as_deref(),
+                        eligible: *eligible,
+                        verified_background_package: *verified_background_package,
+                        autostart: *autostart,
+                    }
                 },
-            ));
+            );
+            findings = group_detailed(observed.clone());
             findings.extend(policy_findings(
                 blocked,
-                identities.iter().map(|(_, name, executable, eligible, _)| {
-                    (*name, executable.as_deref(), *eligible)
-                }),
+                observed.map(|p| (p.name, p.executable, p.eligible)),
             ));
             #[cfg(target_os = "macos")]
             if crate::macos_apps::ENABLED {
@@ -1430,8 +1454,35 @@ mod tests {
             name,
             executable: Some(executable),
             eligible: true,
+            verified_background_package: false,
             autostart,
         }
+    }
+
+    #[test]
+    fn background_package_exception_only_removes_the_verified_process_from_unsigned() {
+        let unsigned = executable(Signature::Unsigned);
+        let mut protected = observed(123, "WidgetService.exe", &unsigned, None);
+        protected.verified_background_package = true;
+        let copy = observed(234, "WidgetService.exe", &unsigned, None);
+        let findings = group_detailed([protected, copy]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].id, "executable:unsigned");
+        assert_eq!(findings[0].process_count, Some(1));
+        assert_eq!(findings[0].processes[0].pid, 234);
+
+        let policy = [crate::auth::BlockedApp {
+            id: "widget".into(),
+            label: "Widgets".into(),
+            category: "communication".into(),
+            names: vec!["WidgetService.exe".into()],
+            publishers: vec![],
+        }];
+        let findings = policy_findings(
+            &policy,
+            [(protected.name, protected.executable, protected.eligible)],
+        );
+        assert_eq!(findings[0].id, "policy:widget");
     }
 
     #[test]

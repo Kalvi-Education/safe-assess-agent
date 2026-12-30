@@ -11,6 +11,10 @@ pub enum Signature {
     Signed(String),
     /// Absent, broken or untrusted signature.
     Unsigned,
+    /// Windows found neither an embedded signature nor a catalog entry. Still unverified
+    /// unless the process scan separately verifies its installed Windows package.
+    #[cfg(windows)]
+    NoFileSignature,
     /// The image could not be opened or verified; never treated as clean or unsigned.
     Unknown,
 }
@@ -28,7 +32,15 @@ pub struct Executable {
 
 impl Executable {
     pub fn unverified(&self) -> bool {
-        !self.is_self && self.signature == Signature::Unsigned
+        if self.is_self {
+            return false;
+        }
+        match self.signature {
+            Signature::Unsigned => true,
+            #[cfg(windows)]
+            Signature::NoFileSignature => true,
+            _ => false,
+        }
     }
 }
 
@@ -156,8 +168,23 @@ mod linux_impl {
         /// Everything else is `Unsigned`; unreadable `/proc/<pid>/exe` is `Unknown`.
         pub fn identify(&mut self, pid: u32) -> Option<Rc<Executable>> {
             let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+            Some(self.identify_path(exe))
+        }
+
+        pub(crate) fn identify_for_scan(&mut self, pid: u32) -> (Option<Rc<Executable>>, bool) {
+            let Ok(path) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+                return (None, false);
+            };
+            let executable = self.identify_path(path.clone());
+            let verified = executable.unverified()
+                && !executable.user_writable
+                && crate::linux_background::verified_package(pid, &path);
+            (Some(executable), verified)
+        }
+
+        fn identify_path(&mut self, exe: PathBuf) -> Rc<Executable> {
             if let Some(found) = self.by_path.get(&exe) {
-                return Some(found.clone());
+                return found.clone();
             }
             let text = exe
                 .to_string_lossy()
@@ -183,7 +210,7 @@ mod linux_impl {
                 is_self: self.self_path.as_ref() == Some(&exe),
             });
             self.by_path.insert(exe, executable.clone());
-            Some(executable)
+            executable
         }
     }
 }
@@ -322,22 +349,38 @@ mod windows_impl {
     impl Identifier {
         pub fn identify(&mut self, pid: u32) -> Option<Rc<Executable>> {
             let path = image_path(pid)?;
+            Some(self.identify_path(&path))
+        }
+
+        pub(crate) fn identify_for_scan(&mut self, pid: u32) -> (Option<Rc<Executable>>, bool) {
+            with_process_image(pid, |process, path| {
+                let executable = self.identify_path(path);
+                let verified = !executable.is_self
+                    && !executable.user_writable
+                    && executable.signature == Signature::NoFileSignature
+                    && crate::windows_background::verified_package(process, path);
+                (Some(executable), verified)
+            })
+            .unwrap_or_default()
+        }
+
+        fn identify_path(&mut self, path: &str) -> Rc<Executable> {
             let key = path.to_ascii_lowercase();
             if let Some(found) = self.by_path.get(&key) {
-                return Some(found.clone());
+                return found.clone();
             }
-            let wide_path = wide(&path);
+            let wide_path = wide(path);
             let (company, original_filename, product_name) = version_strings(&wide_path);
             let executable = Rc::new(Executable {
                 signature: self.signature(&wide_path),
                 company,
                 original_filename,
                 product_name,
-                user_writable: user_writable(&path, self.profile.as_deref(), self.temp.as_deref()),
+                user_writable: user_writable(path, self.profile.as_deref(), self.temp.as_deref()),
                 is_self: self.self_path.as_deref() == Some(key.as_str()),
             });
             self.by_path.insert(key, executable.clone());
-            Some(executable)
+            executable
         }
 
         fn signature(&self, path: &[u16]) -> Signature {
@@ -359,17 +402,23 @@ mod windows_impl {
             }
         }
 
-        /// Not in any catalog (every context answered) is `Unsigned`; a failure is `Unknown`.
+        /// Distinguish a missing catalog entry from an explicitly rejected signature.
         fn catalog_signature(&self, path: &[u16]) -> Signature {
-            if self.catalog_admins.is_empty() {
-                return Signature::Unknown;
-            }
-            let mut result = Signature::Unsigned;
+            let mut result = match self.catalog_admins.len() {
+                0 => Signature::Unknown,
+                2 => Signature::NoFileSignature,
+                // Preserve the unsigned finding, but require both catalog contexts for
+                // the package exception.
+                _ => Signature::Unsigned,
+            };
             for admin in &self.catalog_admins {
                 match self.catalog_signature_with(*admin, path) {
                     Signature::Signed(signer) => return Signature::Signed(signer),
-                    Signature::Unknown => result = Signature::Unknown,
-                    Signature::Unsigned => {}
+                    Signature::Unsigned => result = Signature::Unsigned,
+                    Signature::Unknown if result != Signature::Unsigned => {
+                        result = Signature::Unknown
+                    }
+                    _ => {}
                 }
             }
             result
@@ -405,7 +454,7 @@ mod windows_impl {
                 let hash = &hash[..length as usize];
                 let catalog = unsafe { CryptCATAdminEnumCatalogFromHash(admin, hash, 0, None) };
                 if catalog == 0 {
-                    return Err(Signature::Unsigned);
+                    return Err(Signature::NoFileSignature);
                 }
                 let mut info = CATALOG_INFO {
                     cbStruct: size_of::<CATALOG_INFO>() as u32,
@@ -515,22 +564,31 @@ mod windows_impl {
     }
 
     pub fn image_path(pid: u32) -> Option<String> {
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        with_process_image(pid, |_, path| path.to_owned())
+    }
+
+    fn with_process_image<T>(pid: u32, f: impl FnOnce(HANDLE, &str) -> T) -> Option<T> {
+        struct Process(HANDLE);
+        impl Drop for Process {
+            fn drop(&mut self) {
+                let _ = unsafe { CloseHandle(self.0) };
+            }
+        }
+        let process =
+            Process(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?);
         let mut buffer = [0u16; 1024];
         let mut length = buffer.len() as u32;
         let result = unsafe {
             QueryFullProcessImageNameW(
-                process,
+                process.0,
                 PROCESS_NAME_WIN32,
                 PWSTR(buffer.as_mut_ptr()),
                 &mut length,
             )
         };
-        unsafe {
-            let _ = CloseHandle(process);
-        }
         result.ok()?;
-        Some(String::from_utf16_lossy(&buffer[..length as usize]))
+        let path = String::from_utf16(&buffer[..length as usize]).ok()?;
+        Some(f(process.0, &path))
     }
 
     fn version_strings(path: &[u16]) -> (Option<String>, Option<String>, Option<String>) {

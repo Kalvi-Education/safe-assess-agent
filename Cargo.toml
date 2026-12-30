@@ -17,9 +17,11 @@ base64 = { version = "0.22", features = ["std"] }
 # Already in the lock via ed25519-dalek; self hash and result digests.
 sha2 = "0.10"
 
-# Already in the lock via sysinfo; only Win32 bindings for signer/version-info checks.
+# Already in the lock via sysinfo; Windows signing, package identity and process APIs.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.57", features = [
+    "ApplicationModel",
+    "Management_Deployment",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
@@ -28,9 +30,11 @@ windows = { version = "0.57", features = [
     "Win32_Security_Cryptography_Sip",
     "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_System_WinRT",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
