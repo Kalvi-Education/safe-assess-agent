@@ -696,6 +696,10 @@ mod macos_impl {
     pub fn satisfies_team(path: &str, team: &str) -> bool {
         let requirement_text =
             format!("anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
+        satisfies_requirement(path, &requirement_text)
+    }
+
+    fn satisfies_requirement(path: &str, requirement_text: &str) -> bool {
         unsafe {
             let url = CFURLCreateFromFileSystemRepresentation(
                 std::ptr::null(),
@@ -755,15 +759,30 @@ mod macos_impl {
     }
 
     impl Identifier {
+        pub(crate) fn identify_for_scan(&mut self, pid: u32) -> (Option<Rc<Executable>>, bool) {
+            let Some(path) = image_path(pid) else {
+                return (None, false);
+            };
+            let executable = self.identify_path(path.as_bytes().to_vec());
+            let verified = executable.unverified()
+                && !executable.user_writable
+                && crate::macos_background::listed_image(&path)
+                && satisfies_requirement(&path, "anchor apple");
+            (Some(executable), verified)
+        }
+
         pub fn identify(&mut self, pid: u32) -> Option<Rc<Executable>> {
             let mut buffer = [0u8; 4096];
             let length = unsafe { proc_pidpath(pid as i32, buffer.as_mut_ptr().cast(), 4096) };
             if length <= 0 {
                 return None;
             }
-            let path = buffer[..length as usize].to_vec();
+            Some(self.identify_path(buffer[..length as usize].to_vec()))
+        }
+
+        fn identify_path(&mut self, path: Vec<u8>) -> Rc<Executable> {
             if let Some(found) = self.by_path.get(&path) {
-                return Some(found.clone());
+                return found.clone();
             }
             let self_path = self.self_path.get_or_insert_with(|| {
                 std::env::current_exe()
@@ -783,7 +802,7 @@ mod macos_impl {
                 is_self: *self_path == path,
             });
             self.by_path.insert(path, executable.clone());
-            Some(executable)
+            executable
         }
     }
 
@@ -881,7 +900,18 @@ mod macos_impl {
 
     #[cfg(test)]
     mod tests {
-        use super::apple_platform_binary;
+        use super::{apple_platform_binary, satisfies_requirement};
+
+        #[test]
+        fn macos_background_fallback_requires_apple_system_signature() {
+            assert!(crate::macos_background::listed_image("/sbin/launchd"));
+            assert!(satisfies_requirement("/sbin/launchd", "anchor apple"));
+            let test_binary = std::env::current_exe().unwrap();
+            assert!(!satisfies_requirement(
+                test_binary.to_str().unwrap(),
+                "anchor apple"
+            ));
+        }
 
         #[test]
         fn apple_platform_binary_requires_apple_id_and_system_path() {

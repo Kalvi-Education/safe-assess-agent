@@ -774,7 +774,7 @@ pub struct Observed<'a> {
     pub name: &'a str,
     pub executable: Option<&'a Executable>,
     pub eligible: bool,
-    /// A verified background package exception applies only to the generic unsigned finding.
+    /// A verified background system image exception applies only to the generic unsigned finding.
     pub verified_background_package: bool,
     pub autostart: Option<&'a str>,
 }
@@ -1060,12 +1060,8 @@ fn scan_with(
                 .filter_map(|(pid, process)| {
                     let name = process.name().to_str()?;
                     let eligible = catalog_eligible(process.exe());
-                    #[cfg(any(windows, target_os = "linux"))]
                     let (executable, verified_background_package) =
                         identifier.identify_for_scan(pid.as_u32());
-                    #[cfg(not(any(windows, target_os = "linux")))]
-                    let (executable, verified_background_package) =
-                        (identifier.identify(pid.as_u32()), false);
                     // Only unverified programs (unsigned or run from a user folder) carry an
                     // autostart source, so only they pay for the full-path lookup.
                     // `process.exe()` can be argv-relative on macOS.

@@ -12,6 +12,8 @@ pub mod environment;
 #[cfg(any(target_os = "linux", test))]
 mod linux_background;
 pub mod macos_apps;
+#[cfg(any(target_os = "macos", test))]
+mod macos_background;
 pub mod overlays;
 pub mod probes;
 pub mod remote;
