@@ -12,6 +12,12 @@ not become clean scans or automatic penalties.
 
 ## Current scope
 
+- **0.3.10** stops reporting specific verified background executables as
+  unsigned programs: seven Windows system/package executables (including
+  WidgetService), listed Debian/Ubuntu executables owned by their expected
+  dpkg package, and exact Apple-signed macOS system paths. Only the generic
+  unsigned-process finding is affected; blocklists and overlay checks are
+  unchanged. See #41.
 - **0.3.9** reports the Linux desktop session (`sessionType`: `x11`, `wayland`
   or `unknown`) on preflight scans, and names it in the overlay limitation.
   Overlays stay `unsupported` on Linux. Optional and unsigned; older receivers
