@@ -33,6 +33,10 @@ const ALLOWED_IMAGES: &[(&str, &str)] = &[
     ("microsoft.sechealthui_8wekyb3d8bbwe", "sechealthui.exe"),
     (
         "microsoftwindows.client.webexperience_cw5n1h2txyewy",
+        r"dashboard\widgetservice.exe",
+    ),
+    (
+        "microsoft.widgetsplatformruntime_8wekyb3d8bbwe",
         r"widgetservice\widgetservice.exe",
     ),
 ];
@@ -52,6 +56,19 @@ fn listed_image(family: &str, installed: &str, image: &str) -> bool {
 }
 
 #[cfg(windows)]
+fn initialize_winrt() -> bool {
+    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+
+    std::thread_local! {
+        // WinRT initialization is per thread. Keep it alive on the scanning thread:
+        // windows-rs caches the PackageManager activation factory process-wide.
+        // A successful initialization is shared by all lookups on this thread.
+        static INITIALIZED: bool = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    }
+    INITIALIZED.with(|initialized| *initialized)
+}
+
+#[cfg(windows)]
 pub(super) fn verified_package(process: windows::Win32::Foundation::HANDLE, image: &str) -> bool {
     use windows::{
         core::{HSTRING, PWSTR},
@@ -60,16 +77,8 @@ pub(super) fn verified_package(process: windows::Win32::Foundation::HANDLE, imag
         Win32::{
             Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
             Storage::Packaging::Appx::GetPackageFullName,
-            System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
         },
     };
-
-    struct WinRt;
-    impl Drop for WinRt {
-        fn drop(&mut self) {
-            unsafe { RoUninitialize() };
-        }
-    }
 
     let verify = || -> Option<()> {
         // `image` was read from this same live process handle, never from argv.
@@ -98,8 +107,9 @@ pub(super) fn verified_package(process: windows::Win32::Foundation::HANDLE, imag
         let full_name =
             HSTRING::from_wide(full_name.get(..length.checked_sub(1)? as usize)?).ok()?;
 
-        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
-        let _runtime = WinRt;
+        if !initialize_winrt() {
+            return None;
+        }
         // An empty SID selects the current user; no elevation or machine-wide inventory.
         let package = PackageManager::new()
             .ok()?
@@ -161,13 +171,40 @@ mod tests {
     }
 
     #[test]
-    fn rejects_foreign_packages_copies_and_unlisted_package_images() {
-        let root = r"C:\Program Files\WindowsApps\WebExperience";
-        let family = "microsoftwindows.client.webexperience_cw5n1h2txyewy";
-        let good = format!(r"{root}\WidgetService\WidgetService.exe");
-        assert!(listed_image(family, root, &good));
+    fn widgets_package_layouts_are_not_interchangeable() {
+        let web_root = r"C:\Program Files\WindowsApps\MicrosoftWindows.Client.WebExperience_524.1.0.0_x64__cw5n1h2txyewy";
+        let runtime_root = r"C:\Program Files\WindowsApps\Microsoft.WidgetsPlatformRuntime_1.0.0.0_x64__8wekyb3d8bbwe";
+        let web = "MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy";
+        let runtime = "Microsoft.WidgetsPlatformRuntime_8wekyb3d8bbwe";
+        assert!(listed_image(
+            web,
+            web_root,
+            &format!(r"{web_root}\Dashboard\WidgetService.exe")
+        ));
+        assert!(listed_image(
+            runtime,
+            runtime_root,
+            &format!(r"{runtime_root}\WidgetService\WidgetService.exe")
+        ));
         assert!(!listed_image(
-            "microsoftwindows.client.webexperience_other",
+            web,
+            web_root,
+            &format!(r"{web_root}\WidgetService\WidgetService.exe")
+        ));
+        assert!(!listed_image(
+            runtime,
+            runtime_root,
+            &format!(r"{runtime_root}\Dashboard\WidgetService.exe")
+        ));
+    }
+
+    #[test]
+    fn rejects_foreign_packages_copies_and_unlisted_package_images() {
+        let root = r"C:\Program Files\WindowsApps\WidgetsPlatformRuntime";
+        let family = "microsoft.widgetsplatformruntime_8wekyb3d8bbwe";
+        let good = format!(r"{root}\WidgetService\WidgetService.exe");
+        assert!(!listed_image(
+            "microsoft.widgetsplatformruntime_other",
             root,
             &good
         ));
