@@ -9,11 +9,17 @@ mod device_key_macos;
 #[cfg(target_os = "windows")]
 mod device_key_windows;
 pub mod environment;
+#[cfg(any(target_os = "linux", test))]
+mod linux_background;
 pub mod macos_apps;
+#[cfg(any(target_os = "macos", test))]
+mod macos_background;
 pub mod overlays;
 pub mod probes;
 pub mod remote;
 pub mod signing;
+#[cfg(any(windows, test))]
+mod windows_background;
 
 use attestation::Parent;
 use auth::{AuthContext, Authorization};
